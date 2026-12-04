@@ -1,6 +1,6 @@
 {
   "name": "agent-tasks",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A minimal scheduler for coding agents",
   "license": "MIT",
   "type": "module",
