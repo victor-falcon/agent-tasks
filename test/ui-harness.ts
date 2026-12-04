@@ -29,6 +29,8 @@ export interface StartOptions {
   height?: number;
   exec?: CommandRunner;
   config?: Partial<TuiConfig>;
+  /** Programs given the terminal (pager, shell, resume): recorded, never run, unless replaced. */
+  spawn?: (argv: string[]) => Promise<number>;
 }
 
 export async function startApp(home: TempHome, now: Date, opts: StartOptions = {}): Promise<Started> {
@@ -45,6 +47,7 @@ export async function startApp(home: TempHome, now: Date, opts: StartOptions = {
       calls.push({ args, interactive: o.interactive });
       return opts.exec ? opts.exec(args, o) : { code: 0, output: `did ${args.join(" ")}\n` };
     },
+    spawn: opts.spawn ?? (async () => 0),
     watchDir: null,
     onQuit: () => {},
     waitForKey: async () => {},

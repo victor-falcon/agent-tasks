@@ -5,7 +5,7 @@ import { type Accessor, createSignal } from "solid-js";
 // the selection of each view by identity, the overlays (confirm, help, the
 // command palette) and what goes in the footer (background commands, toasts).
 
-export const TAB_IDS = ["overview", "tasks", "runs", "system"] as const;
+export const TAB_IDS = ["overview", "tasks", "runs", "system", "chat"] as const;
 export type TabId = (typeof TAB_IDS)[number];
 
 /** A detail view opened on top of a tab: `{ view: "run", params: { ref } }`. */

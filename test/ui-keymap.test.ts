@@ -217,7 +217,7 @@ const EXAMPLE_HEADER = `# Settings of the dashboard (\`agent-tasks top\`, and \`
 [keys]
 `;
 
-const VIEW_TITLES: Record<string, string> = { overview: "Overview tab", tasks: "Tasks tab", runs: "Runs tab", system: "System tab", run: "Run detail", task: "Task detail" };
+const VIEW_TITLES: Record<string, string> = { overview: "Overview tab", tasks: "Tasks tab", runs: "Runs tab", system: "System tab", chat: "Chat tab", run: "Run detail", task: "Task detail", chat_message: "Chat message" };
 
 function renderExample(): string {
   const groups: [string, readonly Action[]][] = [

@@ -57,6 +57,8 @@ export interface Actions {
   archive(taskId: string, running?: boolean): void;
   /** Hands the terminal to a shell in the task's folder; back to the dashboard when it exits. */
   openFolder(task: TaskRef): Promise<void>;
+  /** Hands the terminal to `argv` (after printing `intro`); back to the dashboard when it exits, after a key when it failed. */
+  withTerminal(argv: string[], intro: string): Promise<void>;
   /** A sticky error toast that says how to dismiss it (for a view's own refusals). */
   error(text: string): void;
   /** Undoes the newest toast that can be undone. */
@@ -157,6 +159,12 @@ export function createActions(opts: ActionsOptions): Actions {
         process.stdout.write(`agent-tasks: ${shell} in ${dir}; exit it to go back to the dashboard.\n`);
         await spawn(["sh", "-c", 'cd "$1" && exec "$2"', "sh", dir, shell]);
         return 0;
+      });
+    },
+    async withTerminal(argv, intro) {
+      await opts.suspend(async () => {
+        process.stdout.write(`agent-tasks: ${intro}\n`);
+        return await spawn(argv);
       });
     },
     report: (code, first, doing) => void report(code, first, doing),

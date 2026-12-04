@@ -39,7 +39,7 @@ const MOVING: readonly Action[] = [
 
 const FOOTNOTE = "j/k <C-d>/<C-u> scroll · any other key closes · Ctrl-C quits";
 /** Counts are typed in the views, not here (keys go to the help while it shows). */
-const COUNTS = "In a view: 15j moves 15 rows; 1–4 alone switch tabs (after a moment).";
+const COUNTS = "In a view: 15j moves 15 rows; 1–5 alone switch tabs (after a moment).";
 
 export interface HelpSection {
   title: string;

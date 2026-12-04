@@ -14,17 +14,18 @@ const top: Command = {
   summary: "Dashboard: what needs you, tasks, runs and the runner, live (Vim keys, mouse)",
   usage: `Usage: agent-tasks top
 
-A full-screen dashboard, refreshed as things change, in four tabs:
+A full-screen dashboard, refreshed as things change, in five tabs:
 Overview (what needs attention, running now, what's next, recent results),
-Tasks, Runs (the whole history, filtered with / and f) and System (the
-runner, its events, machines and checks). Open a run to read its result,
+Tasks, Runs (the whole history, filtered with / and f), System (the
+runner, its events, machines and checks) and Chat (the Telegram chat the
+runner answers: its listener, conversations and messages). Open a run to read its result,
 output, attempts, events and captured log; open a task for its schedule,
 instructions and runs. \`agent-tasks runner\` shows the same dashboard on a
 terminal; this command is for watching without running the scheduler
 (another tab, another machine).
 
 Keys (Vim style; press ? inside for the full list, or wait after g or z):
-  1-4 or gt/gT  tabs             j/k  move (5j: five rows)   gg/G  first/last
+  1-5 or gt/gT  tabs             j/k  move (5j: five rows)   gg/G  first/last
   <Tab>/<S-Tab> next section     <CR> or l  open             h, q or <Esc>  back
   /  filter     :  or <C-p>  command palette (actions, tasks, runs)
   a  attach     r  retry     R  run now     p  pause/resume     u  undo

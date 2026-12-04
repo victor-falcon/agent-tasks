@@ -2,7 +2,7 @@
 
 exports[`sections title, Result open with the summary, the rest folded 1`] = `
 " agent-tasks top · ● runner every 5m · ticked 10:00 · next 10:05     today ■3 ✕1 □4 !1   hub: local
- 1 Overview   2 Tasks   3 Runs   4 System
+ 1 Overview   2 Tasks   3 Runs   4 System   5 Chat
  sentry-summary/20261117T080000Z  ✕ failed · 3m
 
  ▾ Result ────────────────────────────────────────────────────────────────────────────────────────

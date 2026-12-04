@@ -5,7 +5,7 @@ import { TAB_IDS } from "../state.ts";
 import { TABS } from "../views/registry.tsx";
 import { Line } from "./line.tsx";
 
-/** The four roots, with the key that jumps to each (as tui.toml has it) and a badge when one needs you. */
+/** The five roots, with the key that jumps to each (as tui.toml has it) and a badge when one needs you. */
 export function TabBar() {
   const app = useApp();
   return (
