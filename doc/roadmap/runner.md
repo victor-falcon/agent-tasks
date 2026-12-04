@@ -208,6 +208,13 @@ through the client's forwarding (client mode). `task` asks the execution machine
   sub-agents' `finish` reaches the hub) and a launcher whose commands are
   found; an unreachable one is a warning.
 
+## Telegram chat
+
+With a `telegram` section (and its `owner_id`), the runner also listens to
+the bot's chats and answers your messages with Claude, beside the tick loop
+and without ever making a tick wait. Its lines (`✉ chat …`) go to the screen
+and `runner.log`; `"listen": false` turns it off. See [chat.md](chat.md).
+
 ## Notifications (notifiers)
 
 The runner screen is the main notification. To find out without watching it,

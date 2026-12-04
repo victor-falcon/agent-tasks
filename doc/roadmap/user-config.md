@@ -126,7 +126,9 @@ example if it doesn't exist.
   channel, and records every message it sends in
   `<data_dir>/state/chat/sent.jsonl` (chat, message id, the run it came
   from), so a reply can be traced back to its run. `doctor` checks that the
-  token can be read, without showing it.
+  token can be read, without showing it. The runner also answers `owner_id`'s
+  messages in every channel with Claude (see [chat.md](chat.md));
+  `"listen": false` turns that off.
 - `defaults`: override the project's default values for new tasks.
   `catch_up`, `max_delay`, `timeout`, `keep_open`, `notify` and `channel` can
   also be set per profile; a task's own value wins over both.

@@ -33,6 +33,10 @@ With --plain, or when the screen is not a terminal, it prints one line per
 event instead (with a status line at the bottom on a terminal). With
 --json, one JSON object per line.
 
+With a \`telegram\` section in the config, it also answers your messages
+in the bot's chats with Claude (see "agent-tasks chat status";
+telegram.listen: false turns it off). Not with --once.
+
 Only one runner runs at a time (state/runner.lock). Every line is also
 appended to state/runner.log. On a terminal it reports itself to Herdr
 (title and agent state), so task tabs nest under it.

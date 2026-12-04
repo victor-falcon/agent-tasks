@@ -1,5 +1,8 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { chatWorkdir } from "./chat/agent.ts";
+import type { ChatLogLine } from "./chat/handle.ts";
+import { ChatListener, type ListenerDeps } from "./chat/listener.ts";
 import { BUILTIN_DEFAULTS } from "./config.ts";
 import type { Context, Writer } from "./context.ts";
 import { formatDuration, parseDuration } from "./duration.ts";
@@ -7,6 +10,7 @@ import { AgentTasksError } from "./errors.ts";
 import type { ExecEvent } from "./execution.ts";
 import { defaultNotifierDeps, dispatchNotifications, isNotifyItem, type NotifierDeps, type NotifyItem } from "./notifiers/index.ts";
 import { tildify } from "./paths.ts";
+import { defaultTelegramDeps } from "./telegram/index.ts";
 import { acquireRunnerLock, pidAlive, releaseRunnerLock, runnerLogPath, type RunnerLock, updateRunnerLock } from "./runner-lock.ts";
 import {
   type AgentState,
@@ -64,6 +68,8 @@ export interface RunnerDeps {
   screenHidden?(): boolean;
   /** Settles once the dashboard has given the screen back (it leaves asynchronously), so the final line lands on the real screen. */
   screenBack?(): Promise<void>;
+  /** Overrides for the chat listener (tests: a fake Telegram, a fake agent, short polls). */
+  chat?: Partial<Pick<ListenerDeps, "telegramDeps" | "spawn" | "pollTimeoutSec" | "typingEveryMs" | "agentTimeoutMs" | "workdir" | "sleep">>;
 }
 
 /** Waits `ms` or until `signal` aborts, whichever comes first. */
@@ -244,6 +250,7 @@ class Runner {
   private recentAnomalies = new Set<string>();
   private out!: RunnerOutput;
   private notifierDeps!: NotifierDeps;
+  private chat: ChatListener | null = null;
 
   constructor(
     private readonly base: Context,
@@ -303,6 +310,7 @@ class Runner {
       this.out.header(startedAt, (style) => formatHeader(header, style), { type: "runner_started", pid: this.lock.pid, terminal: this.lock.terminal, started_at: this.lock.started_at, every: this.opts.every, ...setup, data_dir: this.paths.dataDir });
       this.out.agent("idle", true);
       if (stale) this.warn(startedAt, `took over a stale lock from pid ${stale.pid} (started ${stale.started_at})`);
+      if (!this.opts.once) this.startChat();
       // `--once` is for testing and for schedulers that call it at their own pace: no gap to report.
       if (previousTick && !this.opts.once) await this.reportGap(startedAt, previousTick.at);
 
@@ -314,6 +322,7 @@ class Runner {
         await this.deps.sleep(Math.max(0, this.status.next_tick!.getTime() - this.deps.now().getTime()), this.deps.signal);
       }
     } finally {
+      await this.chat?.stop().catch((err: unknown) => this.warn(this.deps.now(), `the chat listener did not stop cleanly: ${errorText(err)}`));
       releaseRunnerLock(this.paths, this.lock.pid);
       const final: StatusInfo = { ...this.status, health: this.opts.once ? this.status.health : "stopped", next_tick: null };
       const stoppedAt = this.deps.now();
@@ -321,6 +330,43 @@ class Runner {
       this.out.final(stoppedAt, final, { type: "runner_stopped", at: this.stamp(stoppedAt), ticks: this.ticks, last_tick: this.status.last_tick ? this.stamp(this.status.last_tick) : null, running: this.status.running, today: this.status.today });
     }
     return exitCode;
+  }
+
+  /**
+   * The chat listener, when the config has a `telegram` section with an
+   * `owner_id` and `listen` is not false. It runs beside the loop: neither
+   * waits on the other. The config is read once, so a change needs a restart.
+   */
+  private startChat(): void {
+    const telegram = this.base.config.config.telegram;
+    if (!telegram || telegram.listen === false) return;
+    const at = this.deps.now();
+    if (telegram.owner_id === undefined) {
+      this.warn(at, "telegram.owner_id is not set: not listening for chat messages (set it, or telegram.listen: false)");
+      return;
+    }
+    const workdir = this.deps.chat?.workdir ?? chatWorkdir(this.base.env);
+    this.chat = new ChatListener({
+      paths: this.paths,
+      telegram,
+      telegramDeps: this.deps.chat?.telegramDeps ?? defaultTelegramDeps(this.base.env, { tokenCache: new Map() }),
+      agent: this.base.resolveFor({ cwd: workdir }).agent,
+      workdir,
+      env: this.base.env,
+      now: this.deps.now,
+      sleep: this.deps.chat?.sleep ?? interruptibleSleep,
+      pid: this.deps.pid,
+      log: (line) => this.chatLine(line),
+      spawn: this.deps.chat?.spawn,
+      pollTimeoutSec: this.deps.chat?.pollTimeoutSec,
+      typingEveryMs: this.deps.chat?.typingEveryMs,
+      agentTimeoutMs: this.deps.chat?.agentTimeoutMs,
+    });
+    this.chat.start();
+  }
+
+  private chatLine(line: ChatLogLine): void {
+    this.out.emit({ kind: "chat", ...line }, { type: "chat", at: this.stamp(line.at), channel: line.channel, level: line.level, message: line.message });
   }
 
   /** The heartbeat came back after a gap: say how long nothing ticked. */
