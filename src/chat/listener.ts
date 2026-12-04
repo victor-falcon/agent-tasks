@@ -56,6 +56,13 @@ export class ChatListener {
   private readonly queues = new Map<string, Promise<void>>();
   private readonly status: ListenerStatus;
   private loop: Promise<void> | null = null;
+  /**
+   * Chat ids a channel's group moved to when Telegram made it a supergroup
+   * (e.g. after making the bot an admin): followed until the runner restarts.
+   */
+  private readonly migrated = new Map<number, string>();
+  /** Ignored senders and chats already reported, so a chatty group is one log line, not one per message. */
+  private readonly reported = new Set<string>();
 
   constructor(private readonly deps: ListenerDeps) {
     this.status = {
@@ -209,8 +216,23 @@ export class ChatListener {
 
   /** Filters a message and queues it in its channel. */
   private receive(bot: TelegramBot, msg: TelegramMessage): void {
-    const channel = channelOf(this.deps.telegram, msg.chat.id);
-    if (!channel || msg.from?.id !== this.deps.telegram.owner_id || !isActionable(msg)) return;
+    if (this.followMigration(msg)) return;
+    const channel = this.channelOf(msg.chat.id);
+    if (!channel) {
+      if (isActionable(msg)) {
+        const where = `chat ${msg.chat.id}${msg.chat.title ? ` (${msg.chat.title})` : ""}`;
+        this.reportOnce(`chat:${msg.chat.id}`, null, `message ${msg.message_id} in ${where} ignored: that chat is not in telegram.channels (add it as a channel to talk there)`);
+      }
+      return;
+    }
+    if (msg.from?.id !== this.deps.telegram.owner_id) {
+      if (isActionable(msg)) {
+        const who = msg.from ? `user ${msg.from.id}${msg.from.username ? ` (@${msg.from.username})` : ""}` : "an anonymous sender";
+        this.reportOnce(`from:${channel}:${msg.from?.id ?? "none"}`, channel, `message ${msg.message_id} from ${who} ignored: only telegram.owner_id (${this.deps.telegram.owner_id}) is answered`);
+      }
+      return;
+    }
+    if (!isActionable(msg)) return;
     const now = this.deps.now();
     const text = messageText(msg);
     const base = newMessage({ channel, chat_id: msg.chat.id, message_id: msg.message_id, status: "queued", received_at: now.toISOString(), text, sent_at: msg.date ? new Date(msg.date * 1000).toISOString() : null });
@@ -229,6 +251,38 @@ export class ChatListener {
       (err: unknown) => this.log(channel, `message ${msg.message_id}: ${errorText(err)}`, "error"),
     );
     this.queues.set(channel, next);
+  }
+
+  /** The channel a chat id belongs to, following a group that became a supergroup. */
+  private channelOf(chatId: number): string | null {
+    return channelOf(this.deps.telegram, chatId) ?? this.migrated.get(chatId) ?? null;
+  }
+
+  /** Logs an ignored message once per `key` (sender or chat) for the runner's life. */
+  private reportOnce(key: string, channel: string | null, message: string): void {
+    if (this.reported.has(key)) return;
+    this.reported.add(key);
+    this.log(channel, message);
+  }
+
+  /**
+   * Telegram's service messages when a group becomes a supergroup (it gets a
+   * new chat id): `migrate_to_chat_id` in the old chat, `migrate_from_chat_id`
+   * in the new one. The listener follows the new id until the runner restarts
+   * and says, as an error line in runner.log, which id to put in the config.
+   * True when `msg` is one of them.
+   */
+  private followMigration(msg: TelegramMessage): boolean {
+    const to = typeof msg.migrate_to_chat_id === "number" ? { from: msg.chat.id, to: msg.migrate_to_chat_id } : null;
+    const from = typeof msg.migrate_from_chat_id === "number" ? { from: msg.migrate_from_chat_id, to: msg.chat.id } : null;
+    const move = to ?? from;
+    if (!move) return false;
+    const channel = this.channelOf(move.from);
+    if (channel && !this.migrated.has(move.to)) {
+      this.migrated.set(move.to, channel);
+      this.log(channel, `Telegram made this channel's group a supergroup with the new chat id ${move.to}; listening there until the runner restarts. Set telegram.channels.${channel}.chat_id to ${move.to} in the config (sending to the old id fails)`, "error");
+    }
+    return true;
   }
 
   private chatDeps(bot: TelegramBot): ChatDeps {

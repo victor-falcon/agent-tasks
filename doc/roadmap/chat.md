@@ -14,7 +14,9 @@ agent answers or does the work, you follow up. It replaces the old standalone
   twice.
 - **Only the owner**: messages from `telegram.owner_id`, with text, or an
   image (a photo or an image sent as a file) with an optional caption.
-  Anything else is skipped. A message older than 30 minutes when first seen
+  Anything else is skipped; a text or image from someone else, or from a
+  chat that is no channel, is said once per sender or chat in runner.log, so
+  a wrong `owner_id` or `chat_id` shows up. A message older than 30 minutes when first seen
   (sent while nothing listened) is acknowledged and recorded as `ignored`;
   `agent-tasks chat replay <message_id>` answers it if you still want it.
 - **One conversation per channel.** The first message opens a headless
@@ -53,6 +55,16 @@ agent answers or does the work, you follow up. It replaces the old standalone
   `messages.jsonl` (`chat status --json`), so nothing has to run twice. The answers are
   recorded in `sent.jsonl` (`by: "chat"`), so a reply to one is known to be a
   reply to the agent.
+
+- **Groups.** In a group the bot only gets every message when it is an
+  admin there or its privacy mode is off (@BotFather, `/setprivacy`, then
+  remove and re-add it); otherwise only replies to it, mentions and
+  commands reach it. Making the bot an admin of a basic group turns it into
+  a supergroup with a **new chat id**: the listener follows it (Telegram's
+  `migrate_to_chat_id` / `migrate_from_chat_id` service messages) until the
+  runner restarts and logs an error with the id to put in
+  `telegram.channels.<name>.chat_id`. Sending to the old id fails with an
+  error that names the new one.
 
 ## Inside the runner
 

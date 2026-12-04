@@ -198,8 +198,42 @@ describe("the listener", () => {
     expect(statusOf(old.message_id)).toBe("ignored");
     expect(readMessages(home.paths).map((m) => m.message_id)).toEqual([old.message_id, fresh.message_id]);
     for (const m of [stranger, otherChat, sticker, old]) expect(reactions(m.message_id)).toEqual([]);
+    // A stranger or a chat that is no channel is said in runner.log (once each), not dropped in silence.
+    const text = h.lines.map((l) => `${l.channel ?? "-"} ${l.message}`);
+    expect(text).toContain(`log message ${stranger.message_id} from user 7 ignored: only telegram.owner_id (${OWNER}) is answered`);
+    expect(text).toContain(`- message ${otherChat.message_id} in chat -999 ignored: that chat is not in telegram.channels (add it as a channel to talk there)`);
     // The offset went past all of them: none comes back after a restart.
     expect(readOffset(home.paths)).toBe(Math.max(...fake.calls.filter((c) => c.method === "getUpdates").map((c) => c.params.offset ?? 0)));
+  });
+
+  test("ignored senders and chats are reported once each", async () => {
+    const h = harness();
+    h.push(-999, "uno");
+    h.push(-999, "dos");
+    h.push(LOG_CHAT, "a", { from: { id: 7 } });
+    h.push(LOG_CHAT, "b", { from: { id: 7 } });
+    const fresh = h.push(LOG_CHAT, "fresh");
+    await waitFor(settledMsg(fresh.message_id), "the fresh message");
+    await h.stop();
+    expect(h.lines.filter((l) => l.message.includes("in chat -999 ignored"))).toHaveLength(1);
+    expect(h.lines.filter((l) => l.message.includes("from user 7 ignored"))).toHaveLength(1);
+  });
+
+  test("a channel's group that becomes a supergroup is followed to its new chat id", async () => {
+    const NEW_CHAT = -1009999;
+    const h = harness();
+    // What Telegram sends when the group is upgraded: a service message in each chat.
+    fake.push({ message_id: nextMessageId++, chat: { id: IMPORTANT_CHAT, type: "group" }, from: { id: OWNER }, migrate_to_chat_id: NEW_CHAT });
+    fake.push({ message_id: 1, chat: { id: NEW_CHAT, type: "supergroup" }, from: { id: OWNER }, migrate_from_chat_id: IMPORTANT_CHAT });
+    const msg = h.push(NEW_CHAT, "¿sigues ahí?");
+    const record = await waitFor(settledMsg(msg.message_id), "the message in the supergroup");
+    await h.stop();
+    expect(record).toMatchObject({ channel: "important", chat_id: NEW_CHAT, status: "answered" });
+    const warnings = h.lines.filter((l) => l.level === "error" && l.message.includes("supergroup"));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ channel: "important" });
+    expect(warnings[0]!.message).toContain(`Set telegram.channels.important.chat_id to ${NEW_CHAT}`);
+    expect(h.spawns).toHaveLength(1);
   });
 
   test("a conversation per channel: resumed, closed after 45 min idle", async () => {
