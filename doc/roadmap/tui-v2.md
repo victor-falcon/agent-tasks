@@ -166,8 +166,9 @@ The runner and the machine: what used to be the Events panel, plus health.
 The Telegram chat the runner answers ([chat.md](chat.md)), read from the
 files its listener writes in `state/chat/` (another process: the runner).
 
-- **Listener**: listening (bot, last poll, last error such as the 409
-  "another client is polling", since when), not running, disabled
+- **Listener**: listening (bot, last poll, flagged when Telegram has not
+  answered for 3 minutes, last error such as the 409 "another client is
+  polling", since when), not running, disabled
   (`listen: false` or no `owner_id`), or not configured (no `telegram`
   section: how to set it up).
 - **Channels**: each one (name and label) with its open conversation
@@ -184,8 +185,8 @@ files its listener writes in `state/chat/` (another process: the runner).
   (`chat replay`, confirm), `c` close the channel's conversation (`chat
   close`, confirm), `a` resume its Claude session (`claude --resume` in the
   chat's folder, with the terminal handed over as for attach: the launcher
-  presets open runs, not arbitrary commands, in a new tab), `y` copy the
-  session id.
+  presets open runs, not arbitrary commands, in a new tab; it asks first
+  while the listener answers in that channel), `y` copy the session id.
 - Badge: `!` when the listener should run and does not, or another client
   polls the bot; else the messages queued or being answered (`●2`).
 

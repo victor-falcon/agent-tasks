@@ -29,11 +29,14 @@ export interface ActionsOptions {
   /** Leaves the dashboard (renderer.destroy()). */
   quit(): void;
   /** Runs a program with the terminal (the pager), returning its exit code. */
-  spawn?: (argv: string[]) => Promise<number>;
+  spawn?: Spawn;
   /** Copies text to the clipboard (OSC 52); false when the terminal can't. */
   copy?: (text: string) => boolean;
   env?: Record<string, string | undefined>;
 }
+
+/** Runs a program with the terminal, returning its exit code; `env` replaces the dashboard's environment whole. */
+export type Spawn = (argv: string[], opts?: { cwd?: string; env?: Record<string, string> }) => Promise<number>;
 
 /** A task as the task actions need it. */
 export interface TaskRef {
@@ -57,8 +60,12 @@ export interface Actions {
   archive(taskId: string, running?: boolean): void;
   /** Hands the terminal to a shell in the task's folder; back to the dashboard when it exits. */
   openFolder(task: TaskRef): Promise<void>;
-  /** Hands the terminal to `argv` (after printing `intro`); back to the dashboard when it exits, after a key when it failed. */
-  withTerminal(argv: string[], intro: string): Promise<void>;
+  /**
+   * Hands the terminal to `argv` (after printing `intro`), in `cwd` with
+   * `env` as its whole environment; back to the dashboard when it exits,
+   * after a key when it failed.
+   */
+  withTerminal(argv: string[], intro: string, where: { cwd: string; env: Record<string, string> }): Promise<void>;
   /** A sticky error toast that says how to dismiss it (for a view's own refusals). */
   error(text: string): void;
   /** Undoes the newest toast that can be undone. */
@@ -122,10 +129,10 @@ export function createActions(opts: ActionsOptions): Actions {
 
   const doQuit = () => opts.quit();
 
-  const spawn =
+  const spawn: Spawn =
     opts.spawn ??
-    (async (argv: string[]) => {
-      const proc = Bun.spawn(argv, { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: { ...process.env, ...opts.env } });
+    (async (argv, where = {}) => {
+      const proc = Bun.spawn(argv, { stdin: "inherit", stdout: "inherit", stderr: "inherit", cwd: where.cwd, env: where.env ?? { ...process.env, ...opts.env } });
       return await proc.exited;
     });
 
@@ -161,10 +168,10 @@ export function createActions(opts: ActionsOptions): Actions {
         return 0;
       });
     },
-    async withTerminal(argv, intro) {
+    async withTerminal(argv, intro, where) {
       await opts.suspend(async () => {
         process.stdout.write(`agent-tasks: ${intro}\n`);
-        return await spawn(argv);
+        return await spawn(argv, where);
       });
     },
     report: (code, first, doing) => void report(code, first, doing),

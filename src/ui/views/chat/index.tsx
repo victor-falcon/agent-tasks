@@ -1,7 +1,7 @@
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/solid";
 import { type Accessor, createEffect, createMemo, For, on, Show } from "solid-js";
-import { chatWorkdir } from "../../../chat/agent.ts";
+import { agentEnv, chatWorkdir } from "../../../chat/agent.ts";
 import { type ChatMessage, isOpen } from "../../../chat/state.ts";
 import { tildify } from "../../../paths.ts";
 import { displayTimezone } from "../../../task-info.ts";
@@ -17,6 +17,8 @@ import type { TabDef, ViewDef, ViewProps } from "../types.ts";
 import { CHAT_KEYS, CHAT_MESSAGE_KEYS } from "./keys.ts";
 import {
   type ChatSnapshot,
+  EMPTY_CHAT,
+  type MessagesCache,
   channelLines,
   channelNames,
   channelRows,
@@ -35,7 +37,7 @@ import {
   readChat,
   REPLAYABLE,
   replayArgs,
-  resumeCommand,
+  resumeArgv,
   rowKey,
   runExists,
   sessionOf,
@@ -51,23 +53,33 @@ import {
 // channel's conversation, `a` resumes its Claude session with the terminal
 // handed over; all through the CLI (`agent-tasks chat …`) but the resume.
 
-/** The chat state, read once per reload and shared by the tab, its badge and the message view. */
-const cache = new WeakMap<App, { version: number; snapshot: ChatSnapshot | null }>();
-
-function chatSnapshot(app: App): ChatSnapshot | null {
-  const version = app.store.version();
-  const hit = cache.get(app);
-  if (hit && hit.version === version) return hit.snapshot;
-  const ctx = app.store.ctx();
-  let snapshot: ChatSnapshot | null = null;
-  try {
-    snapshot = ctx ? readChat(ctx) : null;
-  } catch {
-    snapshot = null; // unreadable state: shown as empty until the next reload
-  }
-  cache.set(app, { version, snapshot });
-  return snapshot;
+/** What was read, once per reload: shared by the tab, its badge (on every tab) and the message view. */
+interface Read {
+  version: number;
+  snapshot: ChatSnapshot;
+  /** Why state/chat/ could not be read (the previous snapshot is kept), or null. */
+  error: string | null;
+  messages: MessagesCache;
 }
+
+const reads = new WeakMap<App, Read>();
+
+function chatRead(app: App): Read {
+  const version = app.store.version();
+  const previous = reads.get(app) ?? { version: -1, snapshot: EMPTY_CHAT, error: null, messages: { stamp: "", messages: [] } };
+  if (previous.version === version) return previous;
+  const ctx = app.store.ctx();
+  let next: Read;
+  try {
+    next = { ...previous, version, snapshot: ctx ? readChat(ctx, previous.messages) : EMPTY_CHAT, error: null };
+  } catch (err) {
+    next = { ...previous, version, error: (err as Error).message };
+  }
+  reads.set(app, next);
+  return next;
+}
+
+const chatSnapshot = (app: App): ChatSnapshot => chatRead(app).snapshot;
 
 /** The actions on a message, shared by the tab (on the selected row) and the message view. */
 function chatActions(app: App) {
@@ -86,9 +98,11 @@ function chatActions(app: App) {
     });
   };
   const close = (channel: string | null) => {
-    if (!channel) return;
-    const snapshot = chatSnapshot(app);
-    const conversation = snapshot?.conversations[channel];
+    if (!channel) {
+      ui.toast(`no channel to close: select a message, or pick a channel with ${keyHint(app.config.keymap, "cycle_filter") ?? "cycle_filter"}`);
+      return;
+    }
+    const conversation = chatSnapshot(app).conversations[channel];
     if (!isOpen(conversation, store.now())) {
       ui.toast(`${channel} has no open conversation`);
       return;
@@ -102,16 +116,28 @@ function chatActions(app: App) {
   };
   const resume = (m: ChatMessage | null) => {
     const ctx = store.ctx();
+    if (!m || !ctx) return;
     const snapshot = chatSnapshot(app);
-    if (!m || !ctx || !snapshot) return;
     const session = sessionOf(m, snapshot, store.now());
     if (!session) {
       actions.error("this message has no Claude session to resume (it was never answered, and its channel has no open conversation)");
       return;
     }
+    // In the chat's folder (where `claude --resume` finds the session), with the environment the listener gives it.
     const workdir = chatWorkdir(ctx.env);
     const agent = ctx.resolveFor({ cwd: workdir }).agent;
-    void actions.withTerminal(resumeCommand(agent, session, workdir), `resuming the chat session ${shortSession(session)} in ${tildify(workdir, ctx.env)}; exit it to go back to the dashboard.`);
+    const go = () =>
+      void actions.withTerminal(resumeArgv(agent, session), `resuming the chat session ${shortSession(session)} in ${tildify(workdir, ctx.env)}; exit it to go back to the dashboard.`, {
+        cwd: workdir,
+        env: agentEnv(ctx.env),
+      });
+    const busy = snapshot.messages.some((x) => x.channel === m.channel && x.status === "working");
+    if (!busy) return go();
+    ui.ask({
+      title: `Resume the session of ${m.channel} now?`,
+      consequence: "The listener is answering a message in this channel: both would write to the same session.",
+      onYes: go,
+    });
   };
   const copyId = (m: ChatMessage | null) => {
     if (!m) return;
@@ -134,22 +160,31 @@ function Chat(props: ViewProps) {
   const app = useApp();
   const { store, ui, theme } = app;
   const dims = useTerminalDimensions();
-  const snapshot = createMemo(() => chatSnapshot(app));
+  const read = createMemo(() => chatRead(app));
+  const snapshot = () => read().snapshot;
   const text = useFilter("chat");
   const [channel, setChannel] = ui.viewState("chat:channel", "all");
-  const all = () => snapshot()?.messages ?? [];
+  // A channel gone from the config and the messages: back to all of them.
+  createEffect(() => {
+    if (channel() !== "all" && !channelNames(snapshot()).includes(channel())) setChannel("all");
+  });
+  const all = () => snapshot().messages;
   const messages = createMemo(() => visibleMessages(all(), { channel: channel(), text: text.query() }));
 
   const statusLines = createMemo((): Segment[][] => {
     const s = snapshot();
-    if (!s) return [[{ text: "reading…", color: "dim" }]];
-    const lines = listenerLines(s, tzOf(app), store.now());
+    const error: Segment[][] = read().error ? [[{ text: `✕ could not read state/chat/: ${read().error}`, color: "red" }]] : [];
+    const lines = [...error, ...listenerLines(s, tzOf(app), store.now())];
     if (s.state === "not_configured" && channelNames(s).length === 0) return lines;
     return [...lines, [{ text: "" }], ...channelLines(channelRows(s, store.now()), tzOf(app), store.now())];
   });
 
   const emptyText = () => {
-    if (all().length === 0) return snapshot()?.state === "not_configured" ? "no messages" : "no messages yet: write to the bot in one of its chats";
+    if (all().length === 0) {
+      const state = snapshot().state;
+      if (state === "alive") return "no messages yet: write to the bot in one of its chats";
+      return state === "stopped" ? "no messages yet (start agent-tasks runner to answer them)" : "no messages";
+    }
     const keys = [keyHint(app.config.keymap, "cycle_filter"), ...(text.query() !== "" ? ["<Esc>"] : [])].filter((k) => k !== null);
     return `no messages match these filters${keys.length > 0 ? ` (${keys.join(" / ")} to change them)` : ""}`;
   };
@@ -180,7 +215,7 @@ function Chat(props: ViewProps) {
     open: () => open(),
     filter: () => text.open(),
     cycle_filter: () => {
-      setChannel(nextChannel(channel(), channelNames(snapshot() ?? { telegram: null, conversations: {}, messages: [] })));
+      setChannel(nextChannel(channel(), channelNames(snapshot())));
       restart();
     },
     // Esc dismisses the messages first, then a kept filter.
@@ -223,10 +258,7 @@ export const CHAT_TAB: TabDef = {
   action: "tab_chat",
   keys: CHAT_KEYS,
   component: Chat,
-  badge: (app) => {
-    const s = chatSnapshot(app);
-    return s ? chatBadge(s) : null;
-  },
+  badge: (app) => chatBadge(chatSnapshot(app)),
 };
 
 // ---------------------------------------------------------------------------
@@ -238,7 +270,7 @@ function ChatMessageView(props: ViewProps) {
   const { store, ui, theme, actions } = app;
   const key = () => props.params.key ?? "";
   const snapshot = createMemo(() => chatSnapshot(app));
-  const message = createMemo(() => findByKey(snapshot()?.messages ?? [], key()));
+  const message = createMemo(() => findByKey(snapshot().messages, key()));
   const replyRun = createMemo(() => {
     const ref = message()?.reply_to?.run_ref;
     const ctx = store.ctx();
@@ -292,7 +324,7 @@ function ChatMessageView(props: ViewProps) {
       tz: tzOf(app),
       now: store.now(),
       runExists: replyRun() !== null,
-      channelLabel: snapshot()?.telegram?.channels[m.channel]?.label ?? null,
+      channelLabel: snapshot().telegram?.channels[m.channel]?.label ?? null,
       openKey: keyHint(app.config.keymap, "goto_run") ?? "goto_run",
     });
   });

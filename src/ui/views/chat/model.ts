@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { type ChatMessage, type ChatMessageStatus, closesAt, type Conversation, type Conversations, isOpen, type ListenerStatus, listenerAlive, readConversations, readListenerStatus, readMessages } from "../../../chat/state.ts";
+import { existsSync, statSync } from "node:fs";
+import { type ChatMessage, type ChatMessageStatus, closesAt, type Conversation, type Conversations, isOpen, type ListenerStatus, listenerAlive, messagesFile, readConversations, readListenerStatus, readMessages } from "../../../chat/state.ts";
 import type { ResolvedAgent } from "../../../config.ts";
 import type { Context } from "../../../context.ts";
 import type { Color } from "../../../output/style.ts";
@@ -7,7 +7,7 @@ import { absoluteTimeWithSeconds, agendaTime, clockTime, formatSpan, relativeTim
 import { parseRunRef } from "../../../slot.ts";
 import { runPath } from "../../../store.ts";
 import type { TelegramConfig } from "../../../telegram/index.ts";
-import type { Segment } from "../../components/cells.ts";
+import { type Segment, truncate } from "../../components/cells.ts";
 import { matchesQuery } from "../../components/filter.ts";
 
 // What the Chat tab shows, as plain data so it is tested without a renderer:
@@ -37,6 +37,9 @@ export interface ChatSnapshot {
   messages: ChatMessage[];
 }
 
+/** No chat state at all (nothing read yet). */
+export const EMPTY_CHAT: ChatSnapshot = { telegram: null, listener: null, state: "not_configured", conversations: {}, messages: [] };
+
 export function listenerState(telegram: TelegramConfig | null, listener: ListenerStatus | null, alive: boolean): ListenerState {
   if (!telegram) return "not_configured";
   // A listener that runs is shown as running, whatever the config says now (the runner read it at start).
@@ -45,18 +48,45 @@ export function listenerState(telegram: TelegramConfig | null, listener: Listene
   return "stopped";
 }
 
-/** The chat state as the listener (another process) left it. */
-export function readChat(ctx: Context): ChatSnapshot {
+/**
+ * messages.jsonl as last read, with the size and time it had then: the
+ * dashboard reloads on every change in the data folder (a running agent's
+ * log), and the file only grows, so it is parsed again only when it changed.
+ */
+export interface MessagesCache {
+  stamp: string;
+  messages: ChatMessage[];
+}
+
+function readMessagesCached(ctx: Context, cache: MessagesCache | undefined): ChatMessage[] {
+  let stamp: string;
+  try {
+    const st = statSync(messagesFile(ctx.paths));
+    stamp = `${st.mtimeMs}/${st.size}`;
+  } catch {
+    stamp = "none";
+  }
+  if (cache && cache.stamp === stamp) return cache.messages;
+  const messages = stamp === "none" ? [] : readMessages(ctx.paths);
+  if (cache) Object.assign(cache, { stamp, messages });
+  return messages;
+}
+
+/** The chat state as the listener (another process) left it; `cache` keeps messages.jsonl between reads. */
+export function readChat(ctx: Context, cache?: MessagesCache): ChatSnapshot {
   const telegram = ctx.config.config.telegram ?? null;
   const listener = readListenerStatus(ctx.paths);
-  return { telegram, listener, state: listenerState(telegram, listener, listenerAlive(listener)), conversations: readConversations(ctx.paths), messages: readMessages(ctx.paths) };
+  return { telegram, listener, state: listenerState(telegram, listener, listenerAlive(listener)), conversations: readConversations(ctx.paths), messages: readMessagesCached(ctx, cache) };
 }
 
 // ---------------------------------------------------------------------------
 // The listener
 // ---------------------------------------------------------------------------
 
-const label = (text: string): Segment => ({ text: text.padEnd(10), color: "dim" });
+/** A poll waits 50 s for messages: no answer for this long means it is stuck (or the runner is, with its pid alive). */
+export const STALE_POLL_MS = 3 * 60_000;
+
+const factLabel = (text: string): Segment => ({ text: text.padEnd(10), color: "dim" });
 
 /** The Listener block: state, bot, last poll, last error, since when; or how to set it up. */
 export function listenerLines(s: ChatSnapshot, tz: string, now: Date): Segment[][] {
@@ -75,15 +105,18 @@ export function listenerLines(s: ChatSnapshot, tz: string, now: Date): Segment[]
     }
     case "stopped": {
       const lines: Segment[][] = [[{ text: "✕ ", color: "red" }, { text: "not running", color: "bold" }, { text: " · it runs inside ", color: "dim" }, { text: "agent-tasks runner", color: "cyan" }]];
-      if (l?.stopped_at) lines.push([label("stopped"), { text: at(l.stopped_at) }]);
-      else if (l) lines.push([label("last seen"), { text: `pid ${l.pid} is gone${l.last_poll_at ? ` · last poll ${at(l.last_poll_at)}` : ""}` }]);
+      if (l?.stopped_at) lines.push([factLabel("stopped"), { text: at(l.stopped_at) }]);
+      else if (l) lines.push([factLabel("last seen"), { text: `pid ${l.pid} is gone${l.last_poll_at ? ` · last poll ${at(l.last_poll_at)}` : ""}` }]);
       return lines;
     }
     case "alive": {
-      const lines: Segment[][] = [[{ text: "● ", color: l!.conflict ? "yellow" : "green" }, { text: "listening", color: "bold" }, { text: ` · in the runner (pid ${l!.pid})` }, ...(l!.bot_username ? [{ text: ` as @${l!.bot_username}`, color: "cyan" as const }] : [])]];
-      lines.push([label("last poll"), { text: l!.last_poll_at ? at(l!.last_poll_at) : "none yet" }]);
-      if (l!.last_error) lines.push([label("error"), { text: `${l!.conflict ? "⚠ " : ""}${l!.last_error}`, color: l!.conflict ? "yellow" : "red" }, ...(l!.last_error_at ? [{ text: ` (${relativeTime(new Date(l!.last_error_at), now)})`, color: "dim" as const }] : [])]);
-      lines.push([label("since"), { text: at(l!.started_at) }]);
+      const l = s.listener!;
+      const lines: Segment[][] = [[{ text: "● ", color: l.conflict ? "yellow" : "green" }, { text: "listening", color: "bold" }, { text: ` · in the runner (pid ${l.pid})` }, ...(l.bot_username ? [{ text: ` as @${l.bot_username}`, color: "cyan" as const }] : [])]];
+      const silent = now.getTime() - Date.parse(l.last_poll_at ?? l.started_at);
+      const stale = !l.last_error && silent > STALE_POLL_MS;
+      lines.push([factLabel("last poll"), { text: l.last_poll_at ? at(l.last_poll_at) : "none yet", color: stale ? "yellow" : undefined }, ...(stale ? [{ text: ` ⚠ no answer from Telegram for ${formatSpan(silent)}`, color: "yellow" as const }] : [])]);
+      if (l.last_error) lines.push([factLabel("error"), { text: `${l.conflict ? "⚠ " : ""}${l.last_error}`, color: l.conflict ? "yellow" : "red" }, ...(l.last_error_at ? [{ text: ` (${relativeTime(new Date(l.last_error_at), now)})`, color: "dim" as const }] : [])]);
+      lines.push([factLabel("since"), { text: at(l.started_at) }]);
       return lines;
     }
   }
@@ -242,14 +275,17 @@ export function messageCells(m: ChatMessage, tz: string, now: Date): Segment[] {
     { text: agendaTime(new Date(m.received_at), tz, now), color: "dim" },
     { text: m.channel },
     { text: `${STATUS_MARKS[m.status]} ${statusText(m, now)}${m.replay ? " ↻" : ""}`, color },
-    { text: truncateChars(messagePreview(m), 48) },
+    { text: fitPreview(messagePreview(m), PREVIEW_COLUMNS) },
     { text: durationText(m), color: "dim" },
     outcomePreview(m),
   ];
 }
 
-function truncateChars(text: string, max: number): string {
-  return Bun.stringWidth(text) <= max ? text : `${[...text].slice(0, max - 1).join("")}…`;
+/** The message's column is cut here, so the answer beside it stays in view. */
+const PREVIEW_COLUMNS = 48;
+
+function fitPreview(text: string, columns: number): string {
+  return Bun.stringWidth(text) <= columns ? text : `${truncate(text, columns - 1)}…`;
 }
 
 /** Counts of messages waiting or being answered. */
@@ -288,37 +324,72 @@ export function chatBadge(s: Pick<ChatSnapshot, "state" | "listener" | "messages
 // One message
 // ---------------------------------------------------------------------------
 
-/** Telegram HTML (what the agent answers in) as plain text: tags dropped, entities read. */
-export function htmlToText(html: string): string {
-  return html
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&");
+/** The entities Telegram HTML uses, read. `&amp;` last, so `&amp;lt;` stays `&lt;`. */
+export function unescapeHtml(text: string): string {
+  return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
 }
 
+/** Telegram HTML (what the agent answers in) as plain text: tags dropped, entities read. */
+export function htmlToText(html: string): string {
+  return unescapeHtml(html.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, ""));
+}
+
+const MARKS: Record<string, string> = { b: "**", strong: "**", i: "_", em: "_", s: "~~", strike: "~~", del: "~~" };
+
 /**
- * Telegram HTML as Markdown, for the `<markdown>` renderer: <b>, <i>, <u>,
- * <s>, <code>, <pre> and <a href> become their Markdown; other tags are
- * dropped; entities are read.
+ * Telegram HTML as Markdown, for the `<markdown>` renderer, tag by tag:
+ * <b>, <i>, <s>, <code>, <pre> and <a href> become their Markdown, other tags
+ * (<u>, <blockquote>, <tg-spoiler>) are dropped with their text kept; the
+ * text's own `*`, `_`, `` ` ``, `[`, `]` and `~` are escaped, so it shows as
+ * Telegram showed it.
  */
 export function htmlToMarkdown(html: string): string {
-  const unescape = (t: string) => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
-  return unescape(
-    html
-      .replace(/<pre>\s*<code(?:\s+class="language-([\w+-]+)")?>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_m, lang: string | undefined, code: string) => `\n\`\`\`${lang ?? ""}\n${code.replace(/\n$/, "")}\n\`\`\`\n`)
-      .replace(/<pre>([\s\S]*?)<\/pre>/gi, (_m, code: string) => `\n\`\`\`\n${code.replace(/\n$/, "")}\n\`\`\`\n`)
-      .replace(/<code>([\s\S]*?)<\/code>/gi, "`$1`")
-      .replace(/<(b|strong)>([\s\S]*?)<\/\1>/gi, "**$2**")
-      .replace(/<(i|em)>([\s\S]*?)<\/\1>/gi, "_$2_")
-      .replace(/<(s|strike|del)>([\s\S]*?)<\/\1>/gi, "~~$2~~")
-      .replace(/<a\s+href="([^"]*)"\s*>([\s\S]*?)<\/a>/gi, "[$2]($1)")
-      .replace(/<br\s*\/?>/gi, "\n")
-      .replace(/<[^>]+>/g, ""),
-  );
+  let out = "";
+  let pre = false;
+  let inline = false;
+  /** A ``` was opened by <pre>: its language may still come (<pre><code class="language-x">). */
+  let fence = false;
+  const endFence = () => {
+    if (fence) out += "\n";
+    fence = false;
+  };
+  const links: string[] = [];
+  for (const token of html.split(/(<[^>]+>)/)) {
+    if (token === "") continue;
+    const tag = /^<(\/?)([a-z-]+)([^>]*)>$/i.exec(token);
+    if (!tag) {
+      endFence();
+      const text = unescapeHtml(token);
+      out += pre || inline ? text : text.replace(/[\\*_`[\]~]/g, "\\$&");
+      continue;
+    }
+    const [, closing, rawName, attrs] = tag;
+    const name = rawName!.toLowerCase();
+    if (name === "pre" && !closing) {
+      pre = true;
+      fence = true;
+      out += "\n```";
+    } else if (name === "pre") {
+      endFence();
+      pre = false;
+      out += `${out.endsWith("\n") ? "" : "\n"}\`\`\`\n`;
+    } else if (name === "code" && pre) {
+      if (!closing && fence) out += /language-([\w+-]+)/.exec(attrs!)?.[1] ?? "";
+    } else if (name === "code") {
+      inline = !closing;
+      out += "`";
+    } else {
+      endFence();
+      if (name === "br") out += "\n";
+      else if (MARKS[name]) out += MARKS[name];
+      else if (name === "a" && closing) out += `](${links.pop() ?? ""})`;
+      else if (name === "a") {
+        links.push(unescapeHtml(/href="([^"]*)"/i.exec(attrs!)?.[1] ?? ""));
+        out += "[";
+      }
+    }
+  }
+  return out;
 }
 
 /** Whether a run of this ref has a file (the reply's run can be opened). */
@@ -342,21 +413,21 @@ export function sessionOf(m: ChatMessage, s: Pick<ChatSnapshot, "conversations">
 export function messageFacts(m: ChatMessage, opts: { tz: string; now: Date; runExists: boolean; channelLabel: string | null; openKey: string }): Segment[][] {
   const at = (iso: string | null) => (iso ? absoluteTimeWithSeconds(new Date(iso), opts.tz, opts.now) : "–");
   const lines: Segment[][] = [];
-  lines.push([label("status"), { text: statusText(m, opts.now), color: STATUS_COLORS[m.status] }, ...(m.replay ? [{ text: " · replayed (chat replay)", color: "dim" as const }] : [])]);
-  lines.push([label("channel"), { text: channelTitle({ name: m.channel, label: opts.channelLabel }) }, { text: ` · chat ${m.chat_id} · message ${m.message_id}`, color: "dim" }]);
-  if (m.sent_at) lines.push([label("sent"), { text: at(m.sent_at) }]);
-  lines.push([label("received"), { text: at(m.received_at) }]);
-  if (m.started_at) lines.push([label("started"), { text: at(m.started_at) }]);
-  if (m.finished_at) lines.push([label("finished"), { text: at(m.finished_at) }, ...(durationText(m) ? [{ text: ` · took ${durationText(m)}`, color: "dim" as const }] : [])]);
+  lines.push([factLabel("status"), { text: statusText(m, opts.now), color: STATUS_COLORS[m.status] }, ...(m.replay ? [{ text: " · replayed (chat replay)", color: "dim" as const }] : [])]);
+  lines.push([factLabel("channel"), { text: channelTitle({ name: m.channel, label: opts.channelLabel }) }, { text: ` · chat ${m.chat_id} · message ${m.message_id}`, color: "dim" }]);
+  if (m.sent_at) lines.push([factLabel("sent"), { text: at(m.sent_at) }]);
+  lines.push([factLabel("received"), { text: at(m.received_at) }]);
+  if (m.started_at) lines.push([factLabel("started"), { text: at(m.started_at) }]);
+  if (m.finished_at) lines.push([factLabel("finished"), { text: at(m.finished_at) }, ...(durationText(m) ? [{ text: ` · took ${durationText(m)}`, color: "dim" as const }] : [])]);
   if (m.session_id)
-    lines.push([label("session"), { text: m.session_id }, ...(m.new_conversation === true ? [{ text: " · opened a new conversation", color: "dim" as const }] : m.new_conversation === false ? [{ text: " · continued the conversation", color: "dim" as const }] : [])]);
-  if (m.image) lines.push([label("image"), { text: m.image }]);
-  if (m.reason) lines.push([label("ignored"), { text: m.reason === "too_old" ? "too old when first seen (sent while nothing listened)" : m.reason }]);
+    lines.push([factLabel("session"), { text: m.session_id }, ...(m.new_conversation === true ? [{ text: " · opened a new conversation", color: "dim" as const }] : m.new_conversation === false ? [{ text: " · continued the conversation", color: "dim" as const }] : [])]);
+  if (m.image) lines.push([factLabel("image"), { text: m.image }]);
+  if (m.reason) lines.push([factLabel("ignored"), { text: m.reason === "too_old" ? "too old when first seen (sent while nothing listened)" : m.reason }]);
   if (m.reply_to) {
     const r = m.reply_to;
     const who = r.from_bot ? "the bot" : "a person";
     lines.push([
-      label("reply to"),
+      factLabel("reply to"),
       { text: `message ${r.message_id} by ${who}` },
       ...(r.run_ref ? [{ text: " · posted by run " }, { text: r.run_ref, color: "cyan" as const }, { text: opts.runExists ? ` (${opts.openKey} opens it)` : " (its file is gone)", color: "dim" as const }] : []),
     ]);
@@ -389,12 +460,3 @@ export function resumeArgv(agent: ResolvedAgent, sessionId: string): string[] {
   return [agent.command, ...agent.args, "--resume", sessionId];
 }
 
-/**
- * The resume, ready to hand the terminal to: in the chat's folder (where
- * `claude --resume` finds the session), without what would make claude use an
- * API key or think it runs inside another session (as the listener runs it).
- */
-export function resumeCommand(agent: ResolvedAgent, sessionId: string, workdir: string): string[] {
-  const script = 'unset ANTHROPIC_API_KEY CLAUDECODE; for v in $(env | sed -n "s/^\\(CLAUDE_CODE_[A-Za-z0-9_]*\\)=.*/\\1/p"); do unset "$v"; done; cd "$1" || exit; shift; exec "$@"';
-  return ["/bin/sh", "-c", script, "agent-tasks-resume", workdir, ...resumeArgv(agent, sessionId)];
-}

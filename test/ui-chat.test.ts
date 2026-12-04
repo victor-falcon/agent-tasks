@@ -17,7 +17,6 @@ import {
   readChat,
   replayArgs,
   resumeArgv,
-  resumeCommand,
   sessionOf,
   visibleMessages,
 } from "../src/ui/views/chat/model.ts";
@@ -197,8 +196,10 @@ describe("one message (model)", () => {
   });
 
   test("Telegram HTML as Markdown and as text", () => {
-    expect(htmlToMarkdown('<b>Hecho</b> &amp; <i>listo</i>: <code>x &lt; y</code> <a href="https://e.x">link</a>')).toBe("**Hecho** & _listo_: `x < y` [link](https://e.x)");
+    expect(htmlToMarkdown('<b>Hecho</b> &amp; <i>listo</i>: <code>x &lt; y_z</code> <a href="https://e.x/a_b">link</a> 2*3_4')).toBe("**Hecho** & _listo_: `x < y_z` [link](https://e.x/a_b) 2\\*3\\_4");
     expect(htmlToMarkdown("<pre>line 1\nline 2</pre>")).toBe("\n```\nline 1\nline 2\n```\n");
+    expect(htmlToMarkdown('<pre><code class="language-ts">const a = 1;\n</code></pre>after')).toBe("\n```ts\nconst a = 1;\n```\nafter");
+    expect(htmlToMarkdown("<blockquote>q</blockquote> <u>u</u>")).toBe("q u");
     expect(htmlToText("<b>a</b> &lt;b&gt;")).toBe("a <b>");
   });
 
@@ -215,15 +216,18 @@ describe("one message (model)", () => {
     expect(resumeArgv({ command: "clc", args: [], shell: true }, "s1")).toEqual(["/bin/sh", "-c", 'clc "$@"', "agent", "--resume", "s1"]);
   });
 
-  test("resume runs in the chat's folder, without CLAUDECODE or an API key", async () => {
-    const dir = home.root;
-    const argv = resumeCommand({ command: "/usr/bin/env", args: [], shell: false }, "s1", dir);
-    // `env --resume s1` fails: print the environment and the folder instead.
-    argv.splice(-2, 2);
-    argv.push("sh", "-c", 'pwd; env | grep -E "^(CLAUDECODE|CLAUDE_CODE_X|ANTHROPIC_API_KEY|KEEP)=" || true');
-    const proc = Bun.spawn(argv, { env: { PATH: process.env.PATH, CLAUDECODE: "1", CLAUDE_CODE_X: "1", ANTHROPIC_API_KEY: "k", KEEP: "1" }, stdout: "pipe" });
-    const out = await new Response(proc.stdout).text();
-    expect(out.trim().split("\n")).toEqual([dir, "KEEP=1"]);
+  test("messages.jsonl is parsed again only when it changed", () => {
+    writeChat();
+    const cache = { stamp: "", messages: [] as ChatMessage[] };
+    const first = readChat(ctx(), cache).messages;
+    expect(readChat(ctx(), cache).messages).toBe(first);
+    recordMessage(home.paths, message(900));
+    expect(readChat(ctx(), cache).messages.map((m) => m.message_id)).toContain(900);
+  });
+
+  test("a listener that has not polled for minutes is flagged", () => {
+    writeListenerStatus(home.paths, listener({ last_poll_at: ago(10) }));
+    expect(text(listenerLines(readChat(ctx()), FIXTURE_TZ, NOW))).toContain("⚠ no answer from Telegram for 10m");
   });
 });
 
@@ -284,14 +288,28 @@ describe("Chat tab (renderer)", () => {
     expect(calls.map((c) => c.args)).toEqual([["chat", "close", "--channel", "important"]]);
   });
 
-  test("a resumes the selected message's session with the terminal handed over", async () => {
+  test("a resumes the session in the chat's folder, without CLAUDECODE; asking first while the channel is answering", async () => {
     writeChat();
-    const spawned: string[][] = [];
-    const { press } = await openChat({ spawn: async (argv) => (spawned.push(argv), 0) });
+    const spawned: { argv: string[]; cwd?: string; env?: Record<string, string> }[] = [];
+    home.env.CLAUDECODE = "1";
+    const { press, screen } = await openChat({ spawn: async (argv, where) => (spawned.push({ argv, ...where }), 0) });
+    // 813 is working in important: ask first.
     await press("a");
+    expect(await screen()).toContain("Resume the session of important now?");
+    await press("y");
     await settle();
     expect(spawned).toHaveLength(1);
-    expect(spawned[0]!.slice(-2)).toEqual(["--resume", "6f1c2a9e-1111-2222-3333-444455556666"]);
+    expect(spawned[0]!.argv.slice(-2)).toEqual(["--resume", "6f1c2a9e-1111-2222-3333-444455556666"]);
+    expect(spawned[0]!.cwd).toBe(home.root);
+    expect(spawned[0]!.env?.CLAUDECODE).toBeUndefined();
+    expect(spawned[0]!.env?.HOME).toBe(home.root);
+  });
+
+  test("c with no message and every channel says what to do", async () => {
+    writeListenerStatus(home.paths, listener());
+    const { press, screen } = await openChat();
+    await press("c");
+    expect(await screen()).toContain("no channel to close");
   });
 
   test("Enter opens the message: facts, text, quote, answer; o opens the run it replied to; Esc back", async () => {
