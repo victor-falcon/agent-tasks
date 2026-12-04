@@ -58,15 +58,27 @@ example if it doesn't exist.
   },
 
   "notifiers": [
-    { "type": "system", "events": ["failed", "timed_out", "blocked"] }
+    { "type": "system", "events": ["failed", "timed_out", "blocked"] },
+    { "type": "telegram", "events": ["failed", "blocked"], "channel": "important" }
   ],
+
+  "telegram": {
+    "token": { "pass": "telegram/agent-tasks-bot" },
+    "owner_id": 123456789,
+    "channels": {
+      "log": { "chat_id": -1001234567890, "label": "Agent log" },
+      "important": { "chat_id": -1009876543210, "label": "Important" }
+    },
+    "default_channel": "log"
+  },
 
   "supervisor": { "enabled": false },
 
   "defaults": {
     "catch_up": "latest",
     "timeout": "45m",
-    "keep_open": "on_failure"
+    "keep_open": "on_failure",
+    "channel": "log"
   }
 }
 ```
@@ -102,9 +114,26 @@ example if it doesn't exist.
   the supervisor reads when it starts.
 - `notifiers`, `supervisor`: alerts outside the runner's screen and the
   optional agent for when something needs judgment. See [runner.md](runner.md).
+  A `telegram` notifier sends the notification to a Telegram channel
+  (`channel`, or `telegram.default_channel` when unset).
+- `telegram`: a Telegram bot, only on the hub (a client's `send` is sent by
+  the hub). `token` says where the bot token is, never the token itself:
+  `{ "pass": "<entry>" }` (the first line of `pass show <entry>`) or
+  `{ "env": "<VARIABLE>" }`. `owner_id` is your Telegram user id.
+  `channels` names the chats the bot writes to (names: lowercase letters,
+  digits, `_` and `-`), each with its `chat_id` and an optional `label`;
+  `default_channel` must be one of them. `agent-tasks send` writes to a
+  channel, and records every message it sends in
+  `<data_dir>/state/chat/sent.jsonl` (chat, message id, the run it came
+  from), so a reply can be traced back to its run. `doctor` checks that the
+  token can be read, without showing it.
 - `defaults`: override the project's default values for new tasks.
-  `catch_up`, `max_delay`, `timeout`, `keep_open` and `notify` can also be set
-  per profile; a task's own value wins over both.
+  `catch_up`, `max_delay`, `timeout`, `keep_open`, `notify` and `channel` can
+  also be set per profile; a task's own value wins over both.
+- `channel` (task, profile or `defaults`): the Telegram channel
+  `agent-tasks send` writes to from the task's runs. It resolves task >
+  profile > `defaults.channel` > `telegram.default_channel`, and must be one
+  of `telegram.channels`.
 - `notify` (task, profile or `defaults`): which of a task's run events every
   notifier sends, replacing the notifiers' own `events` (`[]`: never; unset
   everywhere: the notifiers' `events`). See

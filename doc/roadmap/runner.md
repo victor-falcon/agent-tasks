@@ -221,6 +221,9 @@ the runner sends events to the notifiers in the config:
 ```
 
 - `system`: system notification (`osascript` on macOS, `notify-send` on Linux).
+- `telegram`: a Telegram message (the title in bold, then the message) to
+  `channel`, or `telegram.default_channel` when unset, through the bot of the
+  config's `telegram` section (see [user-config.md](user-config.md)).
 - `command`: any command with variables (`{{event}}`, `{{task_id}}`,
   `{{title}}`, `{{run_ref}}`, `{{message}}`). Works for Herdr, Slack, ntfy…
   `herdr-app` has no notification command (Herdr notifications can only be

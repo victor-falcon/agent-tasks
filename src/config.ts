@@ -8,6 +8,7 @@ import {
   type CatchUp,
   Checker,
   checkAgent,
+  checkChannelName,
   checkDuration,
   checkEnum,
   checkMachineName,
@@ -21,6 +22,7 @@ import {
   type Task,
 } from "./schema.ts";
 import { notifierErrors } from "./notifiers/config.ts";
+import { type TelegramConfig, telegramErrors, unknownChannelError } from "./telegram/config.ts";
 import type { NotifierConfig, TaskNotifyEvent } from "./notifiers/types.ts";
 import { defaultMaxDelay, formatDuration, parseDuration } from "./duration.ts";
 import { systemTimezone } from "./time.ts";
@@ -51,6 +53,7 @@ export interface Profile {
   timeout?: string;
   keep_open?: KeepOpen;
   notify?: TaskNotifyEvent[];
+  channel?: string;
 }
 
 /** How the hub reaches a machine: this machine itself, or an SSH host alias. Exactly one of the two. */
@@ -76,8 +79,10 @@ export interface UserConfig {
   profiles?: Profile[];
   instructions?: { subagent?: string[]; supervisor?: string[] };
   notifiers?: NotifierConfig[];
+  /** The Telegram bot and its chats (channels); only on the hub. */
+  telegram?: TelegramConfig;
   supervisor?: Record<string, unknown>;
-  defaults?: { catch_up?: CatchUp; max_delay?: string; timeout?: string; keep_open?: KeepOpen; notify?: TaskNotifyEvent[] };
+  defaults?: { catch_up?: CatchUp; max_delay?: string; timeout?: string; keep_open?: KeepOpen; notify?: TaskNotifyEvent[]; channel?: string };
 }
 
 export interface LoadedConfig {
@@ -131,6 +136,7 @@ const ROOT_FIELDS = [
   "profiles",
   "instructions",
   "notifiers",
+  "telegram",
   "supervisor",
   "defaults",
 ] as const;
@@ -147,6 +153,7 @@ const PROFILE_FIELDS = [
   "timeout",
   "keep_open",
   "notify",
+  "channel",
 ] as const;
 
 function checkStringArray(c: Checker, value: unknown): void {
@@ -186,6 +193,7 @@ function checkProfile(c: Checker, value: unknown): void {
   checkDuration(c.at("timeout"), value.timeout);
   checkEnum(c.at("keep_open"), value.keep_open, KEEP_OPEN_VALUES);
   checkNotify(c.at("notify"), value.notify);
+  checkChannelName(c.at("channel"), value.channel);
 }
 
 function checkSection(c: Checker, value: unknown, fields: readonly string[]): value is Record<string, unknown> {
@@ -222,6 +230,19 @@ function checkMachines(c: Checker, value: unknown, self: string): void {
   }
 }
 
+/** A profile's or the defaults' `channel` must be one of `telegram.channels` (when that section is valid). */
+function checkChannelsExist(c: Checker, value: Record<string, unknown>): void {
+  if (telegramErrors(value.telegram).length > 0) return;
+  const telegram = value.telegram as TelegramConfig | undefined;
+  const check = (path: Checker, channel: unknown) => {
+    if (typeof channel !== "string") return;
+    const problem = unknownChannelError(telegram, channel);
+    if (problem) path.fail(problem);
+  };
+  if (Array.isArray(value.profiles)) value.profiles.forEach((p, i) => isObject(p) && check(c.at(`profiles[${i}]`).at("channel"), p.channel));
+  if (isObject(value.defaults)) check(c.at("defaults").at("channel"), value.defaults.channel);
+}
+
 /** Returns the list of problems with a config object; empty when valid. */
 export function configErrors(value: unknown): string[] {
   const c = new Checker();
@@ -255,17 +276,21 @@ export function configErrors(value: unknown): string[] {
     checkStringArray(c.at("instructions").at("supervisor"), value.instructions.supervisor);
   }
 
-  c.errors.push(...notifierErrors(value.notifiers));
+  c.errors.push(...telegramErrors(value.telegram));
+  if (value.hub !== undefined && value.telegram !== undefined) c.at("telegram").fail("only the hub talks to Telegram (it holds the token); a client (with `hub`) must not set it");
+  c.errors.push(...notifierErrors(value.notifiers, value.telegram as TelegramConfig | undefined));
   if (value.supervisor !== undefined && !isObject(value.supervisor)) c.at("supervisor").fail("must be an object");
 
-  if (checkSection(c.at("defaults"), value.defaults, ["catch_up", "max_delay", "timeout", "keep_open", "notify"])) {
+  if (checkSection(c.at("defaults"), value.defaults, ["catch_up", "max_delay", "timeout", "keep_open", "notify", "channel"])) {
     const d = c.at("defaults");
     checkEnum(d.at("catch_up"), value.defaults.catch_up, CATCH_UP_VALUES);
     checkDuration(d.at("max_delay"), value.defaults.max_delay);
     checkDuration(d.at("timeout"), value.defaults.timeout);
     checkEnum(d.at("keep_open"), value.defaults.keep_open, KEEP_OPEN_VALUES);
     checkNotify(d.at("notify"), value.defaults.notify);
+    checkChannelName(d.at("channel"), value.defaults.channel);
   }
+  checkChannelsExist(c, value);
   return c.errors;
 }
 
@@ -333,6 +358,8 @@ export interface Resolved {
   keep_open: KeepOpen;
   /** Null: each notifier's own `events` decide. */
   notify: TaskNotifyEvent[] | null;
+  /** The Telegram channel `agent-tasks send` writes to from this task's runs; null without a `telegram` section. */
+  channel: string | null;
   retries: number;
   timezone: string;
   runner_every: string;
@@ -395,7 +422,7 @@ interface Layers<T> {
 }
 
 /** The fields `resolveFor` needs; a full Task works, and so does a partial one. */
-export type ResolvableTask = Pick<Task, "cwd"> & Partial<Pick<Task, "agent" | "catch_up" | "max_delay" | "timeout" | "retries" | "keep_open" | "notify" | "schedule">>;
+export type ResolvableTask = Pick<Task, "cwd"> & Partial<Pick<Task, "agent" | "catch_up" | "max_delay" | "timeout" | "retries" | "keep_open" | "notify" | "channel" | "schedule">>;
 
 /** Resolves every per-task setting and records where each one came from. */
 export function resolveFor(task: ResolvableTask, loaded: LoadedConfig): Resolution {
@@ -433,6 +460,13 @@ export function resolveFor(task: ResolvableTask, loaded: LoadedConfig): Resoluti
     config: defaults?.notify,
     configDetail: "defaults",
     builtin: builtin.notify,
+  });
+  const channel = take<string | null>("channel", {
+    task: task.channel,
+    profile: profile?.channel,
+    config: defaults?.channel ?? config.telegram?.default_channel,
+    configDetail: defaults?.channel ? "defaults" : "telegram.default_channel",
+    builtin: null,
   });
   const retries = take("retries", { task: task.retries, builtin: builtin.retries });
   const runner_every = take("runner_every", { config: config.runner?.every, builtin: builtin.runner_every });
@@ -476,6 +510,7 @@ export function resolveFor(task: ResolvableTask, loaded: LoadedConfig): Resoluti
     timeout,
     keep_open,
     notify,
+    channel,
     retries,
     timezone,
     runner_every,

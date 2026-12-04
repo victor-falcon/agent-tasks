@@ -1,5 +1,6 @@
 import type { Env } from "../paths.ts";
 import type { exec } from "../launcher.ts";
+import type { TelegramDeps } from "../telegram/index.ts";
 
 /** Events a notifier can subscribe to (doc/roadmap/runner.md, "Notifications"). */
 export const NOTIFY_EVENTS = ["launched", "succeeded", "failed", "timed_out", "missed", "blocked", "anomaly", "runner_recovered"] as const;
@@ -45,6 +46,8 @@ export interface NotifierDeps {
   platform: NodeJS.Platform;
   /** Runs a command; the launcher's `exec` by default (replaceable in tests). */
   exec: typeof exec;
+  /** For the `telegram` notifier: the API to call (a fake one in tests); `env` and `exec` come from above. */
+  telegram?: Pick<TelegramDeps, "fetch" | "apiBase">;
 }
 
 export interface SystemNotifierConfig {
@@ -58,4 +61,11 @@ export interface CommandNotifierConfig {
   run: string[] | string;
 }
 
-export type NotifierConfig = SystemNotifierConfig | CommandNotifierConfig;
+export interface TelegramNotifierConfig {
+  type: "telegram";
+  events: NotifyEventType[];
+  /** A name from `telegram.channels`; `telegram.default_channel` when unset. */
+  channel?: string;
+}
+
+export type NotifierConfig = SystemNotifierConfig | CommandNotifierConfig | TelegramNotifierConfig;

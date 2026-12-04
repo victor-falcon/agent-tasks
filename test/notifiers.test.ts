@@ -33,7 +33,7 @@ describe("config", () => {
     expect(notifierErrors(undefined)).toEqual([]);
     expect(notifierErrors([{ type: "system", events: ["failed"] }, { type: "command", events: ["blocked"], run: ["x", "{{title}}"] }])).toEqual([]);
     expect(notifierErrors({})).toEqual(["notifiers: must be an array"]);
-    expect(notifierErrors([{ type: "slack", events: ["failed"] }])).toEqual(['notifiers[0].type: must be "system" or "command"']);
+    expect(notifierErrors([{ type: "slack", events: ["failed"] }])).toEqual(['notifiers[0].type: must be "system", "command" or "telegram"']);
     expect(notifierErrors([{ type: "system", events: ["exploded"] }])[0]).toStartWith("notifiers[0].events: must be a non-empty array of: launched, succeeded");
     expect(notifierErrors([{ type: "command", events: ["failed"] }])[0]).toStartWith("notifiers[0].run: must be an argv array");
     expect(notifierErrors([{ type: "system", events: ["failed"], run: ["x"] }])[0]).toStartWith("notifiers[0].run: unknown field");
@@ -147,61 +147,61 @@ describe("dispatch", () => {
   }
   const item: NotifyItem = { type: "failed", run_ref: "demo/20261117T080000Z", task_id: "demo", attempt: 1 };
 
-  test("marks the run event as notified and never sends it again", () => {
+  test("marks the run event as notified and never sends it again", async () => {
     const { ctx, calls, deps } = setup({ notifiers: [{ type: "command", events: ["failed"], run: ["n", "{{title}}"] }] });
-    expect(dispatchNotifications(ctx, [item], deps).warnings).toEqual([]);
+    expect((await dispatchNotifications(ctx, [item], deps)).warnings).toEqual([]);
     expect(calls).toEqual([["n", "Demo task failed"]]);
     expect(readRun(home.paths, "demo", "20261117T080000Z").events.at(-1)).toMatchObject({ event: "failed", notified: "2026-11-17T08:05:00.000Z" });
-    dispatchNotifications(ctx, [item], deps);
+    await dispatchNotifications(ctx, [item], deps);
     expect(calls).toHaveLength(1);
   });
 
-  test("each notifier gets only its events; the default is system for failed, timed_out, blocked", () => {
+  test("each notifier gets only its events; the default is system for failed, timed_out, blocked", async () => {
     const { ctx, calls, deps } = setup({});
-    dispatchNotifications(ctx, [{ ...item, type: "launched" }], deps);
+    await dispatchNotifications(ctx, [{ ...item, type: "launched" }], deps);
     expect(calls).toEqual([]);
-    dispatchNotifications(ctx, [item], deps);
+    await dispatchNotifications(ctx, [item], deps);
     expect(calls).toHaveLength(1);
     expect(calls[0]![0]).toEndWith("osascript");
   });
 
-  test("a task's notify replaces every notifier's events for its run events", () => {
+  test("a task's notify replaces every notifier's events for its run events", async () => {
     const notifiers = [{ type: "command", events: ["failed"], run: ["a", "{{event}}"] }, { type: "command", events: ["blocked"], run: ["b", "{{event}}"] }];
     const succeeded = setup({ notifiers }, { notify: ["succeeded"] });
     // The run's events have no `succeeded` to mark; it is still sent.
-    dispatchNotifications(succeeded.ctx, [{ ...item, type: "succeeded" }, item], succeeded.deps);
+    await dispatchNotifications(succeeded.ctx, [{ ...item, type: "succeeded" }, item], succeeded.deps);
     expect(succeeded.calls).toEqual([
       ["a", "succeeded"],
       ["b", "succeeded"],
     ]);
   });
 
-  test("notify: [] silences the task; anomalies stay with the notifiers' events", () => {
+  test("notify: [] silences the task; anomalies stay with the notifiers' events", async () => {
     const { ctx, calls, deps } = setup({ notifiers: [{ type: "command", events: ["failed", "anomaly"], run: ["n", "{{event}}"] }] }, { notify: [] });
-    dispatchNotifications(ctx, [item, { type: "anomaly", run_ref: null, task_id: "demo", message: "odd" }], deps);
+    await dispatchNotifications(ctx, [item, { type: "anomaly", run_ref: null, task_id: "demo", message: "odd" }], deps);
     expect(calls).toEqual([["n", "anomaly"]]);
     expect(readRun(home.paths, "demo", "20261117T080000Z").events.at(-1)?.notified).toBeUndefined();
   });
 
-  test("notify from config defaults applies to tasks without their own", () => {
+  test("notify from config defaults applies to tasks without their own", async () => {
     const { ctx, calls, deps } = setup({ notifiers: [{ type: "command", events: ["failed"], run: ["n", "{{event}}"] }], defaults: { notify: ["launched"] } });
-    dispatchNotifications(ctx, [item, { ...item, type: "launched" }], deps);
+    await dispatchNotifications(ctx, [item, { ...item, type: "launched" }], deps);
     expect(calls).toEqual([["n", "launched"]]);
   });
 
-  test("an invalid notifiers section is rejected when the config loads", () => {
-    expect(configErrors({ notifiers: [{ type: "pager", events: ["failed"] }] })).toEqual(['notifiers[0].type: must be "system" or "command"']);
+  test("an invalid notifiers section is rejected when the config loads", async () => {
+    expect(configErrors({ notifiers: [{ type: "pager", events: ["failed"] }] })).toEqual(['notifiers[0].type: must be "system", "command" or "telegram"']);
     expect(configErrors({ notifiers: [{ type: "system", events: ["failed"] }] })).toEqual([]);
   });
 
-  test("a notifier that throws is a warning, the others still run, and the event is marked", () => {
+  test("a notifier that throws is a warning, the others still run, and the event is marked", async () => {
     const { ctx, calls, deps } = setup({ notifiers: [{ type: "command", events: ["failed"], run: ["bad"] }, { type: "command", events: ["failed"], run: ["good"] }] });
     deps.exec = (argv) => {
       calls.push(argv);
       if (argv[0] === "bad") throw new Error("spawn failed");
       return { argv, code: 0, stdout: "", stderr: "" };
     };
-    const result = dispatchNotifications(ctx, [item], deps);
+    const result = await dispatchNotifications(ctx, [item], deps);
     expect(result.warnings).toEqual(["notifier 1 (command) failed for Demo task failed: Error: spawn failed"]);
     expect(calls.map((c) => c[0])).toEqual(["bad", "good"]);
     expect(readRun(home.paths, "demo", "20261117T080000Z").events.at(-1)?.notified).toBeTruthy();

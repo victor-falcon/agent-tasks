@@ -1,4 +1,5 @@
-import { Checker, checkUnknownKeys, isObject } from "../schema.ts";
+import { Checker, checkChannelName, checkUnknownKeys, isObject } from "../schema.ts";
+import { type TelegramConfig, unknownChannelError } from "../telegram/config.ts";
 import { variablesIn } from "../template.ts";
 import { NOTIFY_EVENTS, type NotifierConfig } from "./types.ts";
 
@@ -10,16 +11,18 @@ export const NOTIFICATION_VARS: readonly string[] = ["event", "task_id", "title"
 /** Used when the config has no `notifiers`. */
 export const DEFAULT_NOTIFIERS: readonly NotifierConfig[] = [{ type: "system", events: ["failed", "timed_out", "blocked"] }];
 
-function checkNotifier(c: Checker, value: unknown): void {
+const FIELDS = { system: ["type", "events"], command: ["type", "events", "run"], telegram: ["type", "events", "channel"] } as const;
+
+function checkNotifier(c: Checker, value: unknown, telegram: TelegramConfig | undefined): void {
   if (!isObject(value)) {
     c.fail('must be an object such as { "type": "system", "events": ["failed"] }');
     return;
   }
-  if (value.type !== "system" && value.type !== "command") {
-    c.at("type").fail('must be "system" or "command"');
+  if (value.type !== "system" && value.type !== "command" && value.type !== "telegram") {
+    c.at("type").fail('must be "system", "command" or "telegram"');
     return;
   }
-  checkUnknownKeys(c, value, value.type === "system" ? ["type", "events"] : ["type", "events", "run"]);
+  checkUnknownKeys(c, value, FIELDS[value.type]);
   const events = value.events;
   if (!Array.isArray(events) || events.length === 0 || !events.every((e) => (NOTIFY_EVENTS as readonly unknown[]).includes(e))) {
     c.at("events").fail(`must be a non-empty array of: ${NOTIFY_EVENTS.join(", ")}`);
@@ -34,17 +37,28 @@ function checkNotifier(c: Checker, value: unknown): void {
       if (unknown.length > 0) c.at("run").fail(`unknown variable${unknown.length > 1 ? "s" : ""} ${unknown.map((v) => `{{${v}}}`).join(", ")} (known: ${NOTIFICATION_VARS.join(", ")})`);
     }
   }
+  if (value.type === "telegram") {
+    checkChannelName(c.at("channel"), value.channel);
+    if (!telegram) c.fail("needs a `telegram` section in the config (the bot token and its channels)");
+    else if (typeof value.channel === "string") {
+      const problem = unknownChannelError(telegram, value.channel);
+      if (problem) c.at("channel").fail(problem);
+    }
+  }
 }
 
-/** Problems with the `notifiers` section, prefixed with their path. */
-export function notifierErrors(value: unknown): string[] {
+/**
+ * Problems with the `notifiers` section, prefixed with their path. `telegram`
+ * is the config's (validated) `telegram` section, for the `telegram` notifier.
+ */
+export function notifierErrors(value: unknown, telegram?: TelegramConfig): string[] {
   const c = new Checker("notifiers");
   if (value === undefined) return [];
   if (!Array.isArray(value)) {
     c.fail("must be an array");
     return c.errors;
   }
-  value.forEach((n, i) => checkNotifier(new Checker(`notifiers[${i}]`, c.errors), n));
+  value.forEach((n, i) => checkNotifier(new Checker(`notifiers[${i}]`, c.errors), n, telegram));
   return c.errors;
 }
 

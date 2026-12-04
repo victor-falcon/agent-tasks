@@ -5,6 +5,7 @@ import { ADD_OPTIONS } from "./commands/add.ts";
 import { EDIT_OPTIONS } from "./commands/edit.ts";
 import { FINISH_OPTIONS } from "./commands/finish.ts";
 import { LIST_OPTIONS } from "./commands/list.ts";
+import { parseReplyTo, readMessage, SEND_OPTIONS } from "./commands/send.ts";
 import { localMachine } from "./config.ts";
 import { type Context, output } from "./context.ts";
 import { AgentTasksError, HubUnreachableError, NotFoundError, UsageError } from "./errors.ts";
@@ -119,6 +120,7 @@ const PREPARE: Record<string, Prepare> = {
   edit: prepareEdit,
   finish: prepareFinish,
   list: prepareList,
+  send: prepareSend,
   attach: (_ctx, args) => ({ args, inheritStdin: true, tty: process.stdin.isTTY === true }),
   log: prepareLog,
   // The dashboard runs on the hub, on this terminal (the hub's tui.toml applies).
@@ -234,6 +236,27 @@ async function prepareEdit(ctx: Context, args: string[]): Promise<Forward> {
   return { args: toArgv(values, [id, ...rest]), input: stdin };
 }
 
+/** The run this subagent works on, for the hub: `finish` and `send` read it there. */
+function runEnv(ctx: Context): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of ["AGENT_TASKS_RUN", "AGENT_TASKS_ATTEMPT"]) {
+    const value = ctx.env[key];
+    if (value) env[key] = value;
+  }
+  return env;
+}
+
+/**
+ * `send`: the hub sends it (it holds the token). The text goes over stdin, and
+ * the run with it, so the hub picks the task's channel and records the run.
+ */
+async function prepareSend(ctx: Context, args: string[]): Promise<Forward> {
+  const { values, positionals } = parseCommandArgs(args, SEND_OPTIONS);
+  parseReplyTo(values["reply-to"]);
+  const text = await readMessage(positionals);
+  return { args: toArgv(values, []), input: text, env: runEnv(ctx) };
+}
+
 /**
  * `finish`: the output file is on this client, so its text goes over stdin;
  * the attempt the launcher gave this subagent goes with it.
@@ -250,12 +273,7 @@ async function prepareFinish(ctx: Context, args: string[]): Promise<Forward> {
     values["output-file"] = "-";
     values["output-ext"] = extname(source);
   }
-  const env: Record<string, string> = {};
-  for (const key of ["AGENT_TASKS_RUN", "AGENT_TASKS_ATTEMPT"]) {
-    const value = ctx.env[key];
-    if (value) env[key] = value;
-  }
-  return { args: toArgv(values, positionals), input, env };
+  return { args: toArgv(values, positionals), input, env: runEnv(ctx) };
 }
 
 /** `list --cwd`: a folder on this client, written with `~` so the hub reads it against its own home. */

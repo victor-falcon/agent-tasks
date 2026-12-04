@@ -427,6 +427,18 @@ describe("doctor", () => {
     expect(check).toMatchObject({ status: "warn", message: "1 task runs on a machine not in the config: local", details: ["old-one: local"] });
   });
 
+  test("telegram: the token is read, never shown; a missing one fails", async () => {
+    await readyMachine();
+    const telegram = { token: { env: "TG_TOKEN" }, channels: { log: { chat_id: -1001 } }, default_channel: "log" };
+    home.writeConfig({ ...JSON.parse(readFileSync(home.configFile, "utf8")), telegram });
+    const missing = await doctor("--json");
+    expect(missing.json().checks.find((c: any) => c.id === "telegram.token")).toMatchObject({ status: "error", message: "the Telegram token is not set: $TG_TOKEN is empty" });
+    home.env.TG_TOKEN = "123:secret";
+    const r = await doctor();
+    expect(r.stdout).toContain("✓ Telegram token read from $TG_TOKEN; channels: log (default log)");
+    expect(r.stdout).not.toContain("123:secret");
+  });
+
   test("a stale heartbeat is a warning", async () => {
     await readyMachine();
     const r = await cli("doctor", "--skills-dir", skillsDir, "--now", "2026-11-17T10:00:00Z");

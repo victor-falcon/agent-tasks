@@ -66,12 +66,12 @@ describe("loadConfig", () => {
       typo: true,
     });
     expect(errors).toEqual([
-      "typo: unknown field (allowed: $schema, data_dir, machine, machines, hub, timezone, runner, launcher, agent, skill, profiles, instructions, notifiers, supervisor, defaults)",
+      "typo: unknown field (allowed: $schema, data_dir, machine, machines, hub, timezone, runner, launcher, agent, skill, profiles, instructions, notifiers, telegram, supervisor, defaults)",
       'timezone: must be an IANA time zone such as Europe/Madrid (got "Mars/Olympus")',
       'runner.every: must be a duration such as 15m, 2h or 1d (got "soon")',
       "agent.command: must be a non-empty string",
       "profiles[0].match: must be a non-empty string",
-      "profiles[1].colour: unknown field (allowed: match, agent, launcher, skill, env, instructions, catch_up, max_delay, timeout, keep_open, notify)",
+      "profiles[1].colour: unknown field (allowed: match, agent, launcher, skill, env, instructions, catch_up, max_delay, timeout, keep_open, notify, channel)",
       "profiles[1].keep_open: must be one of: always, on_failure, never",
       "defaults.catch_up: must be one of: latest, all, none",
     ]);

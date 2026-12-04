@@ -1,6 +1,7 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { isKnownMachine, knownMachines } from "./config.ts";
+import { requireChannel } from "./telegram/config.ts";
 import type { Context } from "./context.ts";
 import { AgentTasksError, UsageError } from "./errors.ts";
 import { parseCount, readFileArg } from "./input.ts";
@@ -29,6 +30,7 @@ export const TASK_FLAG_OPTIONS = {
   retries: { type: "string" },
   "keep-open": { type: "string" },
   notify: { type: "string" },
+  channel: { type: "string" },
   agent: { type: "string" },
 } as const;
 
@@ -50,6 +52,8 @@ export const TASK_FLAGS_USAGE = `  --title <text>              Title
   --keep-open <mode>          always | on_failure | never
   --notify <events>           Run events every notifier sends for this task,
                               e.g. succeeded,failed (none: never notify)
+  --channel <name>            Telegram channel agent-tasks send writes to from
+                              this task's runs (a name in telegram.channels)
   --agent <command>           Agent command for this task (normally from config)`;
 
 /** Rejects a machine that is neither this one nor in the config's `machines`. */
@@ -58,6 +62,11 @@ export function checkTaskMachine(ctx: Context, machine: string): void {
   if (isKnownMachine(config, machine)) return;
   const known = Object.keys(knownMachines(config)).sort().join(", ");
   throw new AgentTasksError("unknown_machine", `unknown machine "${machine}" (known: ${known}); add it to \`machines\` in the config`);
+}
+
+/** Rejects a channel the config's `telegram.channels` does not name (a config without them checks nothing). */
+export function checkTaskChannel(ctx: Context, channel: string | null | undefined): void {
+  if (channel) requireChannel(ctx.config.config.telegram, channel);
 }
 
 /** Resolves a task folder against the command's cwd, checks it exists and stores it with `~`. */
@@ -178,6 +187,7 @@ export async function applyTaskFlags(ctx: Context, task: Partial<Task>, values: 
   if (values.timeout !== undefined) task.timeout = emptyToNull(values.timeout);
   if (values["keep-open"] !== undefined) task.keep_open = emptyToNull(values["keep-open"]) as Task["keep_open"];
   if (values.notify !== undefined) task.notify = parseNotify(values.notify);
+  if (values.channel !== undefined) task.channel = emptyToNull(values.channel);
   if (values.agent !== undefined) task.agent = emptyToNull(values.agent);
   if (values.retries !== undefined) task.retries = parseCount("--retries", values.retries, 0);
 
@@ -216,6 +226,7 @@ export function completeTask(task: Partial<Task>): Task {
     retries: 0,
     keep_open: null,
     notify: null,
+    channel: null,
     schedule_since: null,
     ...task,
     schedule,

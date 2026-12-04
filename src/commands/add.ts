@@ -5,7 +5,7 @@ import { UsageError, ValidationError } from "../errors.ts";
 import { parseJsonObject, readStdin } from "../input.ts";
 import { type Task, taskErrors } from "../schema.ts";
 import { taskPath } from "../store.ts";
-import { applyTaskFlags, checkTaskCwd, checkTaskMachine, displayPath, TASK_FLAG_OPTIONS, TASK_FLAGS_USAGE, writeWarnings } from "../task-flags.ts";
+import { applyTaskFlags, checkTaskChannel, checkTaskCwd, checkTaskMachine, displayPath, TASK_FLAG_OPTIONS, TASK_FLAGS_USAGE, writeWarnings } from "../task-flags.ts";
 import { createTaskFromTitle, createTaskWithId } from "../task-id.ts";
 import { describeNext, nowIso, taskOverview } from "../task-info.ts";
 import type { Command } from "./types.ts";
@@ -71,6 +71,7 @@ runs.`,
     const errors = taskErrors({ ...task, id: explicitId ?? "placeholder" });
     if (errors.length > 0) throw new ValidationError("task", errors);
     checkTaskMachine(ctx, task.machine);
+    checkTaskChannel(ctx, task.channel);
     const warnings = checkTaskCwd(ctx, task as Task);
 
     const created = explicitId !== undefined ? createTaskWithId(ctx, task, explicitId) : createTaskFromTitle(ctx, task as Partial<Task> & { title: string });
