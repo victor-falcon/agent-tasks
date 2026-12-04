@@ -46,8 +46,8 @@ export interface NotifierDeps {
   platform: NodeJS.Platform;
   /** Runs a command; the launcher's `exec` by default (replaceable in tests). */
   exec: typeof exec;
-  /** For the `telegram` notifier: the API to call (a fake one in tests); `env` and `exec` come from above. */
-  telegram?: Pick<TelegramDeps, "fetch" | "apiBase">;
+  /** For the `telegram` notifier; the real API (with `env` and `exec` above) when unset. */
+  telegram?: TelegramDeps;
 }
 
 export interface SystemNotifierConfig {

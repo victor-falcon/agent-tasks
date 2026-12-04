@@ -94,7 +94,7 @@ export function renderTask(ctx: Context, style: Style, { overview, recent, perso
       setting("Retries", "retries", String(resolution.retries)),
       setting("Keep open", "keep_open", resolution.keep_open),
       setting("Notify", "notify", formatNotify(resolution.notify)),
-      ...(resolution.channel !== null || task.channel ? [setting("Channel", "channel", resolution.channel ?? "(no telegram)")] : []),
+      ...(resolution.channel !== null || task.channel ? [setting("Channel", "channel", resolution.channel ?? "none (no telegram section)")] : []),
       [],
       setting("Agent", "agent", formatAgent(resolution.agent)),
       setting("Launcher", "launcher", formatLauncher(resolution.launcher)),

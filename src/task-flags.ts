@@ -64,7 +64,7 @@ export function checkTaskMachine(ctx: Context, machine: string): void {
   throw new AgentTasksError("unknown_machine", `unknown machine "${machine}" (known: ${known}); add it to \`machines\` in the config`);
 }
 
-/** Rejects a channel the config's `telegram.channels` does not name (a config without them checks nothing). */
+/** Rejects a channel the config's `telegram.channels` does not name (a client forwards add/edit: the hub checks). */
 export function checkTaskChannel(ctx: Context, channel: string | null | undefined): void {
   if (channel) requireChannel(ctx.config.config.telegram, channel);
 }

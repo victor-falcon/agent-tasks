@@ -64,8 +64,9 @@ describe("config", () => {
     expect(configErrors({ notifiers: [{ type: "telegram", events: ["failed"] }] })).toEqual(["notifiers[0]: needs a `telegram` section in the config (the bot token and its channels)"]);
   });
 
-  test("a client has no telegram section: the hub sends", () => {
+  test("a client has no telegram section: the hub sends, and resolves its channels", () => {
     expect(configErrors({ machine: "mac", hub: { ssh: "hub" }, telegram: TELEGRAM })).toEqual(["telegram: only the hub talks to Telegram (it holds the token); a client (with `hub`) must not set it"]);
+    expect(configErrors({ machine: "mac", hub: { ssh: "hub" }, defaults: { channel: "log" } })).toEqual([]);
   });
 });
 
@@ -106,6 +107,13 @@ describe("text", () => {
     expect(parts.every((p) => p.length <= TELEGRAM_LIMIT)).toBe(true);
     expect(parts.join("\n")).toBe(lines);
     expect(chunks("b".repeat(9000)).map((p) => p.length)).toEqual([4000, 4000, 1000]);
+  });
+
+  test("with html, a cut never splits a tag or an entity", () => {
+    const text = `${"a".repeat(3998)}<b>bold</b>`;
+    expect(chunks(text, 4000, { html: true })).toEqual(["a".repeat(3998), "<b>bold</b>"]);
+    const entity = `${"a".repeat(3997)}&amp;b`;
+    expect(chunks(entity, 4000, { html: true })).toEqual(["a".repeat(3997), "&amp;b"]);
   });
 
   test("stripHtml drops tags and unescapes", () => {
@@ -174,6 +182,22 @@ describe("agent-tasks send", () => {
     expect(other.json().channel).toBe("log");
   });
 
+  test("a task's channel no longer in the config falls back to the default, with a warning", async () => {
+    home.writeTask(makeTask({ id: "demo", channel: "gone" }));
+    home.env.AGENT_TASKS_RUN = "demo/20261117T080000Z";
+    const r = await runCli(["send", "--json", "done"], home);
+    expect(r.json().channel).toBe("log");
+    expect(r.stderr).toContain('task demo\'s channel "gone" is not in telegram.channels; sending to "log"');
+  });
+
+  test("a message that went out but could not be recorded is a warning, not a failure", async () => {
+    writeFileSync(join(home.dataDir, "state"), "not a folder");
+    const r = await runCli(["send", "--json", "x"], home);
+    expect(r.code).toBe(0);
+    expect(r.json().message_ids).toEqual([100]);
+    expect(r.stderr).toContain("sent, but not recorded");
+  });
+
   test("errors: unknown channel, bad --reply-to, Telegram refusing, no telegram section; the token is never shown", async () => {
     const unknown = await runCli(["send", "--channel", "nope", "x", "--json"], home);
     expect([unknown.code, unknown.json().error.code]).toEqual([1, "unknown_channel"]);
@@ -218,7 +242,7 @@ describe("telegram notifier", () => {
     run.events.push({ at: "2026-11-17T08:01:00Z", event: "failed", attempt: 1 });
     claimRun(home.paths, run);
     const ctx = createContext({ now: new Date("2026-11-17T08:05:00Z"), json: false, env: home.env, cwd: home.root, stdout: { write() {} }, stderr: { write() {} }, commands });
-    const deps: NotifierDeps = { env: home.env, platform: "linux", exec: () => ({ argv: [], code: 1, stdout: "", stderr: "" }), telegram: { apiBase: fake.url } };
+    const deps: NotifierDeps = { env: home.env, platform: "linux", exec: () => ({ argv: [], code: 1, stdout: "", stderr: "" }), telegram: { env: home.env, exec: () => ({ argv: [], code: 1, stdout: "", stderr: "" }), apiBase: fake.url } };
     const result = await dispatchNotifications(ctx, [{ type: "failed", run_ref: "demo/20261117T080000Z", task_id: "demo", attempt: 1, reason: "exited_without_report" }], deps);
     expect(result.warnings).toEqual([]);
     expect(sendCalls().map((c) => c.params)).toEqual([{ chat_id: -1002, text: "<b>Demo &lt;task&gt; failed</b>\nexited_without_report", parse_mode: "HTML", link_preview_options: { is_disabled: true } }]);

@@ -107,14 +107,17 @@ export function escapeHtml(text: string): string {
 /**
  * Splits a long text at paragraph breaks, else line breaks, else anywhere, so
  * each piece fits one message. The margin leaves room for what Telegram adds.
+ * With `html`, a cut never falls inside a tag or an entity; a tag left open
+ * across pieces (a long <pre>) still makes that piece go as plain text.
  */
-export function chunks(text: string, limit = TELEGRAM_LIMIT - 96): string[] {
+export function chunks(text: string, limit = TELEGRAM_LIMIT - 96, { html = false } = {}): string[] {
   const out: string[] = [];
   let rest = text;
   while (rest.length > limit) {
     let cut = rest.lastIndexOf("\n\n", limit);
     if (cut < limit / 2) cut = rest.lastIndexOf("\n", limit);
     if (cut < limit / 2) cut = limit;
+    if (html) cut = outsideMarkup(rest, cut);
     // Never cut a surrogate pair (an emoji) in half.
     if (/[\uD800-\uDBFF]/.test(rest[cut - 1] ?? "")) cut--;
     out.push(rest.slice(0, cut).trimEnd());
@@ -122,4 +125,14 @@ export function chunks(text: string, limit = TELEGRAM_LIMIT - 96): string[] {
   }
   out.push(rest);
   return out.filter((c) => c.trim() !== "");
+}
+
+/** Moves a cut back to the start of the tag (`<b`) or entity (`&am`) it would split. */
+function outsideMarkup(text: string, cut: number): number {
+  const before = text.slice(0, cut);
+  const tag = before.lastIndexOf("<");
+  if (tag > before.lastIndexOf(">") && tag > 0) cut = tag;
+  const entity = text.slice(0, cut).lastIndexOf("&");
+  if (entity > 0 && cut - entity <= 10 && !text.slice(entity, cut).includes(";") && /^&#?\w*$/.test(text.slice(entity, cut))) cut = entity;
+  return cut;
 }

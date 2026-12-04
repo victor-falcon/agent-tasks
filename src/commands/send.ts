@@ -4,7 +4,7 @@ import { UsageError } from "../errors.ts";
 import { findTask } from "../execution.ts";
 import { readStdin } from "../input.ts";
 import { parseRunRef } from "../slot.ts";
-import { defaultTelegramDeps, requireChannel, requireTelegram, sendToChannel, type TelegramConfig } from "../telegram/index.ts";
+import { defaultTelegramDeps, requireChannel, requireTelegram, sendToChannel, type TelegramConfig, unknownChannelError } from "../telegram/index.ts";
 import type { Command } from "./types.ts";
 
 export const SEND_OPTIONS = {
@@ -26,26 +26,37 @@ export function parseReplyTo(value: string | undefined): number | undefined {
   return Number(value);
 }
 
-/**
- * The channel when `--channel` is not given: the resolved `channel` of the
- * task whose run this is ($AGENT_TASKS_RUN), else `telegram.default_channel`.
- */
-function defaultChannel(ctx: Context, telegram: TelegramConfig): { channel: string; runRef: string | null } {
-  const runRef = ctx.env.AGENT_TASKS_RUN || null;
-  if (!runRef) return { channel: telegram.default_channel, runRef };
-  let taskId: string;
+/** The run this is ($AGENT_TASKS_RUN) and its task's id, when it names one. */
+function currentRun(ctx: Context): { runRef: string; taskId: string } | null {
+  const runRef = ctx.env.AGENT_TASKS_RUN;
+  if (!runRef) return null;
   try {
-    taskId = parseRunRef(runRef).taskId;
+    return { runRef, taskId: parseRunRef(runRef).taskId };
   } catch {
     ctx.stderr.write(`agent-tasks: warning: $AGENT_TASKS_RUN is not a run ref ("${runRef}"); sending to the default channel\n`);
-    return { channel: telegram.default_channel, runRef: null };
+    return null;
   }
+}
+
+/**
+ * The channel when `--channel` is not given: the resolved `channel` of the
+ * run's task, else `telegram.default_channel`. A task's channel that is no
+ * longer in the config falls back to the default (with a warning): the run's
+ * report must not be lost to a renamed channel.
+ */
+function channelFor(ctx: Context, telegram: TelegramConfig, taskId: string | null): string {
+  if (!taskId) return telegram.default_channel;
   const task = findTask(ctx, taskId)?.task;
   if (!task) {
     ctx.stderr.write(`agent-tasks: warning: task ${taskId} (from $AGENT_TASKS_RUN) not found; sending to the default channel\n`);
-    return { channel: telegram.default_channel, runRef };
+    return telegram.default_channel;
   }
-  return { channel: ctx.resolveFor(task).channel ?? telegram.default_channel, runRef };
+  const channel = ctx.resolveFor(task).channel ?? telegram.default_channel;
+  if (unknownChannelError(telegram, channel)) {
+    ctx.stderr.write(`agent-tasks: warning: task ${taskId}'s channel "${channel}" is not in telegram.channels; sending to "${telegram.default_channel}" (fix it with agent-tasks edit ${taskId} --channel <name>)\n`);
+    return telegram.default_channel;
+  }
+  return channel;
 }
 
 const send: Command = {
@@ -81,16 +92,16 @@ With --json, prints the channel, the chat id and the ids of the messages sent.`,
     const text = (await readMessage(positionals)).trim();
     if (!text) throw new UsageError("the message is empty");
 
-    const target = defaultChannel(ctx, telegram);
-    const channel = values.channel ?? target.channel;
+    const run = currentRun(ctx);
+    const channel = values.channel ?? channelFor(ctx, telegram, run?.taskId ?? null);
     const result = await sendToChannel(
       telegram,
       ctx.paths,
-      { channel, text, html: values.html === true, replyTo, runRef: target.runRef, by: "send" },
+      { channel, text, html: values.html === true, replyTo, runRef: run?.runRef ?? null, by: "send", at: ctx.now },
       defaultTelegramDeps(ctx.env),
-      () => ctx.now,
     );
     if (result.plain_fallback) ctx.stderr.write("agent-tasks: warning: Telegram could not parse the HTML; sent as plain text (tags removed)\n");
+    if (result.record_error) ctx.stderr.write(`agent-tasks: warning: sent, but not recorded in state/chat/sent.jsonl (a reply can't be traced to the run): ${result.record_error}\n`);
     const label = telegram.channels[channel]?.label;
     output(ctx, result, () => {
       const n = result.message_ids.length;

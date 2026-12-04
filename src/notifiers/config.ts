@@ -1,5 +1,5 @@
 import { Checker, checkChannelName, checkUnknownKeys, isObject } from "../schema.ts";
-import { type TelegramConfig, unknownChannelError } from "../telegram/config.ts";
+import { checkChannelRef, type TelegramConfig } from "../telegram/config.ts";
 import { variablesIn } from "../template.ts";
 import { NOTIFY_EVENTS, type NotifierConfig } from "./types.ts";
 
@@ -13,7 +13,7 @@ export const DEFAULT_NOTIFIERS: readonly NotifierConfig[] = [{ type: "system", e
 
 const FIELDS = { system: ["type", "events"], command: ["type", "events", "run"], telegram: ["type", "events", "channel"] } as const;
 
-function checkNotifier(c: Checker, value: unknown, telegram: TelegramConfig | undefined): void {
+function checkNotifier(c: Checker, value: unknown, telegram: TelegramConfig | undefined, telegramUsable: boolean): void {
   if (!isObject(value)) {
     c.fail('must be an object such as { "type": "system", "events": ["failed"] }');
     return;
@@ -39,26 +39,26 @@ function checkNotifier(c: Checker, value: unknown, telegram: TelegramConfig | un
   }
   if (value.type === "telegram") {
     checkChannelName(c.at("channel"), value.channel);
-    if (!telegram) c.fail("needs a `telegram` section in the config (the bot token and its channels)");
-    else if (typeof value.channel === "string") {
-      const problem = unknownChannelError(telegram, value.channel);
-      if (problem) c.at("channel").fail(problem);
-    }
+    if (!telegram) {
+      if (telegramUsable) c.fail("needs a `telegram` section in the config (the bot token and its channels)");
+    } else checkChannelRef(c.at("channel"), telegram, value.channel);
   }
 }
 
 /**
  * Problems with the `notifiers` section, prefixed with their path. `telegram`
- * is the config's (validated) `telegram` section, for the `telegram` notifier.
+ * is the config's (validated) `telegram` section, for the `telegram` notifier;
+ * `telegramUsable` is false when that section exists but is invalid (its own
+ * errors are reported, so channel references are not checked).
  */
-export function notifierErrors(value: unknown, telegram?: TelegramConfig): string[] {
+export function notifierErrors(value: unknown, telegram?: TelegramConfig, telegramUsable = true): string[] {
   const c = new Checker("notifiers");
   if (value === undefined) return [];
   if (!Array.isArray(value)) {
     c.fail("must be an array");
     return c.errors;
   }
-  value.forEach((n, i) => checkNotifier(new Checker(`notifiers[${i}]`, c.errors), n, telegram));
+  value.forEach((n, i) => checkNotifier(new Checker(`notifiers[${i}]`, c.errors), n, telegram, telegramUsable));
   return c.errors;
 }
 

@@ -87,9 +87,16 @@ export function unknownChannelError(telegram: TelegramConfig | undefined, name: 
   return unknownChannelMessage(name, Object.keys(telegram.channels));
 }
 
-/** Throws when the config has a `telegram` section and `name` is not one of its channels. */
+/** Config validation of a channel reference: fails `c` when `channel` is a string naming no channel. */
+export function checkChannelRef(c: Checker, telegram: TelegramConfig | undefined, channel: unknown): void {
+  if (typeof channel !== "string") return;
+  const problem = unknownChannelError(telegram, channel);
+  if (problem) c.fail(problem);
+}
+
+/** Throws unless `name` is one of the channels (a missing `telegram` section included). */
 export function requireChannel(telegram: TelegramConfig | undefined, name: string): void {
-  const problem = telegram ? unknownChannelError(telegram, name) : null;
+  const problem = unknownChannelError(telegram, name);
   if (problem) throw new AgentTasksError("unknown_channel", problem);
 }
 

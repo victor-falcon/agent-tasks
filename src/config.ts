@@ -22,7 +22,7 @@ import {
   type Task,
 } from "./schema.ts";
 import { notifierErrors } from "./notifiers/config.ts";
-import { type TelegramConfig, telegramErrors, unknownChannelError } from "./telegram/config.ts";
+import { checkChannelRef, type TelegramConfig, telegramErrors } from "./telegram/config.ts";
 import type { NotifierConfig, TaskNotifyEvent } from "./notifiers/types.ts";
 import { defaultMaxDelay, formatDuration, parseDuration } from "./duration.ts";
 import { systemTimezone } from "./time.ts";
@@ -230,17 +230,15 @@ function checkMachines(c: Checker, value: unknown, self: string): void {
   }
 }
 
-/** A profile's or the defaults' `channel` must be one of `telegram.channels` (when that section is valid). */
-function checkChannelsExist(c: Checker, value: Record<string, unknown>): void {
-  if (telegramErrors(value.telegram).length > 0) return;
-  const telegram = value.telegram as TelegramConfig | undefined;
-  const check = (path: Checker, channel: unknown) => {
-    if (typeof channel !== "string") return;
-    const problem = unknownChannelError(telegram, channel);
-    if (problem) path.fail(problem);
-  };
-  if (Array.isArray(value.profiles)) value.profiles.forEach((p, i) => isObject(p) && check(c.at(`profiles[${i}]`).at("channel"), p.channel));
-  if (isObject(value.defaults)) check(c.at("defaults").at("channel"), value.defaults.channel);
+/**
+ * A profile's or the defaults' `channel` must be one of `telegram.channels`
+ * (once that section is valid). Not on a client: it has no `telegram`, the
+ * hub resolves channels.
+ */
+function checkChannelsExist(c: Checker, value: Record<string, unknown>, telegram: TelegramConfig | undefined): void {
+  if (value.hub !== undefined) return;
+  if (Array.isArray(value.profiles)) value.profiles.forEach((p, i) => isObject(p) && checkChannelRef(c.at(`profiles[${i}]`).at("channel"), telegram, p.channel));
+  if (isObject(value.defaults)) checkChannelRef(c.at("defaults").at("channel"), telegram, value.defaults.channel);
 }
 
 /** Returns the list of problems with a config object; empty when valid. */
@@ -276,9 +274,13 @@ export function configErrors(value: unknown): string[] {
     checkStringArray(c.at("instructions").at("supervisor"), value.instructions.supervisor);
   }
 
-  c.errors.push(...telegramErrors(value.telegram));
+  const telegramProblems = telegramErrors(value.telegram);
+  c.errors.push(...telegramProblems);
   if (value.hub !== undefined && value.telegram !== undefined) c.at("telegram").fail("only the hub talks to Telegram (it holds the token); a client (with `hub`) must not set it");
-  c.errors.push(...notifierErrors(value.notifiers, value.telegram as TelegramConfig | undefined));
+  // Channel references are checked against a valid section only (otherwise its own errors say enough).
+  const telegram = telegramProblems.length === 0 ? (value.telegram as TelegramConfig | undefined) : undefined;
+  const telegramUsable = telegramProblems.length === 0;
+  c.errors.push(...notifierErrors(value.notifiers, telegram, telegramUsable));
   if (value.supervisor !== undefined && !isObject(value.supervisor)) c.at("supervisor").fail("must be an object");
 
   if (checkSection(c.at("defaults"), value.defaults, ["catch_up", "max_delay", "timeout", "keep_open", "notify", "channel"])) {
@@ -290,7 +292,7 @@ export function configErrors(value: unknown): string[] {
     checkNotify(d.at("notify"), value.defaults.notify);
     checkChannelName(d.at("channel"), value.defaults.channel);
   }
-  checkChannelsExist(c, value);
+  if (telegramUsable) checkChannelsExist(c, value, telegram);
   return c.errors;
 }
 

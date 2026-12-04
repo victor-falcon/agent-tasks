@@ -7,6 +7,7 @@ import { sendCommand } from "./command.ts";
 import { notifiersOf } from "./config.ts";
 import { sendSystem } from "./system.ts";
 import { sendTelegram } from "./telegram.ts";
+import { defaultTelegramDeps } from "../telegram/send.ts";
 import { isTaskNotifyEvent, type NotifierConfig, type NotifierDeps, type Notification, type NotifyEventType, type NotifyItem } from "./types.ts";
 
 export * from "./config.ts";
@@ -110,7 +111,8 @@ export interface DispatchResult {
 }
 
 export function defaultNotifierDeps(env: NotifierDeps["env"]): NotifierDeps {
-  return { env, platform: process.platform, exec, telegram: { apiBase: env.AGENT_TASKS_TELEGRAM_API || undefined } };
+  // Short calls (a tick waits for its notifications) and the token read once per process.
+  return { env, platform: process.platform, exec, telegram: defaultTelegramDeps(env, { timeoutMs: 10_000, tokenCache: new Map() }) };
 }
 
 /** `load` once per key; `onError` gives the value (and may report) when it throws. */

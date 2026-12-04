@@ -67,6 +67,8 @@ agent-tasks send --html "<b>Weekly report</b>: 2 open issues, see <code>report.m
 - `--html` uses Telegram HTML: only `<b>`, `<i>`, `<code>`, `<pre>` and
   `<a href="…">`; escape `&`, `<` and `>` in the text as `&amp;`, `&lt;`,
   `&gt;`. If Telegram rejects it, it is sent as plain text (a warning says so).
+- Always give the text, as arguments or a heredoc as above: with neither,
+  `send` waits for stdin.
 - `--channel <name>` only when the task names another channel.
 - Never call the Telegram API yourself or read the bot token: `send` does it.
 - `send` is not `finish`: still end with `finish`.
