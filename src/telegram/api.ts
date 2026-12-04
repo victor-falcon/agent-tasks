@@ -109,13 +109,18 @@ export class TelegramBot {
       // A fetch error can quote the URL, and the URL holds the token: keep only its kind.
       throw new AgentTasksError("telegram", `the Telegram API call ${method} ${fetchFailure(err)} (network)`);
     }
-    let body: { ok?: boolean; result?: T; description?: string; error_code?: number };
+    let body: { ok?: boolean; result?: T; description?: string; error_code?: number; parameters?: { migrate_to_chat_id?: number } };
     try {
       body = (await response.json()) as typeof body;
     } catch {
       throw new AgentTasksError("telegram", `the Telegram API answered ${method} with HTTP ${response.status} and no JSON`);
     }
-    if (!body.ok) throw new TelegramApiError(method, body.description ?? `HTTP ${response.status}`, body.error_code ?? null);
+    if (!body.ok) {
+      const description = body.description ?? `HTTP ${response.status}`;
+      // A group that became a supergroup has a new chat id: say which, so the config can be fixed.
+      const moved = body.parameters?.migrate_to_chat_id;
+      throw new TelegramApiError(method, moved !== undefined ? `${description} (its new chat id is ${moved}: update telegram.channels)` : description, body.error_code ?? null);
+    }
     return body.result as T;
   }
 

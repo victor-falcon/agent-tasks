@@ -272,3 +272,14 @@ describe("client mode", () => {
     }
   });
 });
+
+describe("api errors", () => {
+  test("a group that became a supergroup: the error says its new chat id", async () => {
+    const fetchImpl = (async () =>
+      Response.json({ ok: false, error_code: 400, description: "Bad Request: group chat was upgraded to a supergroup chat", parameters: { migrate_to_chat_id: -1006079053536 } }, { status: 400 })) as unknown as typeof fetch;
+    const bot = new TelegramBot("123:secret", { fetch: fetchImpl });
+    const err = await bot.sendMessage(-5398106399, "hola").catch((e: Error) => e);
+    expect((err as Error).message).toBe("Telegram refused sendMessage: Bad Request: group chat was upgraded to a supergroup chat (its new chat id is -1006079053536: update telegram.channels)");
+    expect((err as Error).message).not.toContain("secret");
+  });
+});
