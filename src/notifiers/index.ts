@@ -6,6 +6,8 @@ import type { Run, RunEvent } from "../schema.ts";
 import { sendCommand } from "./command.ts";
 import { notifiersOf } from "./config.ts";
 import { sendSystem } from "./system.ts";
+import { sendTelegram } from "./telegram.ts";
+import { defaultTelegramDeps } from "../telegram/send.ts";
 import { isTaskNotifyEvent, type NotifierConfig, type NotifierDeps, type Notification, type NotifyEventType, type NotifyItem } from "./types.ts";
 
 export * from "./config.ts";
@@ -109,7 +111,8 @@ export interface DispatchResult {
 }
 
 export function defaultNotifierDeps(env: NotifierDeps["env"]): NotifierDeps {
-  return { env, platform: process.platform, exec };
+  // Short calls (a tick waits for its notifications) and the token read once per process.
+  return { env, platform: process.platform, exec, telegram: defaultTelegramDeps(env, { timeoutMs: 10_000, tokenCache: new Map() }) };
 }
 
 /** `load` once per key; `onError` gives the value (and may report) when it throws. */
@@ -129,8 +132,9 @@ function memo<T>(load: (key: string) => T, onError: (key: string, err: unknown) 
   };
 }
 
-function send(config: NotifierConfig, n: Notification, deps: NotifierDeps): void {
+async function send(config: NotifierConfig, n: Notification, ctx: Context, deps: NotifierDeps): Promise<void> {
   if (config.type === "system") sendSystem(n, deps);
+  else if (config.type === "telegram") await sendTelegram(config, n, ctx, deps);
   else sendCommand(config, n, deps);
 }
 
@@ -138,7 +142,7 @@ function send(config: NotifierConfig, n: Notification, deps: NotifierDeps): void
  * Sends a tick's events to the configured notifiers, grouped by kind, then
  * marks each notified run event so it is never sent again.
  */
-export function dispatchNotifications(ctx: Context, items: NotifyItem[], deps: NotifierDeps = defaultNotifierDeps(ctx.env)): DispatchResult {
+export async function dispatchNotifications(ctx: Context, items: NotifyItem[], deps: NotifierDeps = defaultNotifierDeps(ctx.env)): Promise<DispatchResult> {
   const result: DispatchResult = { notifications: [], warnings: [] };
   // Validated when the config is loaded.
   const notifiers = notifiersOf(ctx.config.config);
@@ -170,7 +174,7 @@ export function dispatchNotifications(ctx: Context, items: NotifyItem[], deps: N
   });
   if (fresh.length === 0) return result;
 
-  notifiers.forEach((config, index) => {
+  for (const [index, config] of notifiers.entries()) {
     const byType = new Map<NotifyEventType, NotifyItem[]>();
     for (const item of fresh) {
       if (!wants(config, item)) continue;
@@ -180,14 +184,14 @@ export function dispatchNotifications(ctx: Context, items: NotifyItem[], deps: N
       const notification = groupNotification(type, group, titleOf, runOf);
       let error: string | null = null;
       try {
-        send(config, notification, deps);
+        await send(config, notification, ctx, deps);
       } catch (err) {
         error = err instanceof AgentTasksError ? err.message : String(err);
         result.warnings.push(`notifier ${index + 1} (${config.type}) failed for ${notification.title}: ${error}`);
       }
       result.notifications.push({ notifier: index, type: config.type, notification, error });
     }
-  });
+  }
 
   // Mark, even when a notifier failed: a broken notifier must not resend the same events every tick.
   const at = ctx.now.toISOString();

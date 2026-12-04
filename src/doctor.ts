@@ -8,10 +8,11 @@ import type { Context } from "./context.ts";
 import { defaultMaxDelay, formatDuration, parseDuration } from "./duration.ts";
 import { CLI_BIN, type InstallDirs, installSources, linkStatus, samePath } from "./install.ts";
 import { AgentTasksError } from "./errors.ts";
-import { herdrSpaceId, namedHerdrSpace, resolveLauncher } from "./launcher.ts";
+import { exec, herdrSpaceId, namedHerdrSpace, resolveLauncher } from "./launcher.ts";
 import { checkRegisteredMachine, hubCheck, pingMachine, sshMachines } from "./machines.ts";
 import { type Paths, REPO_ROOT, resolveConfigLocation, tildify } from "./paths.ts";
 import { listTasks, readTicks } from "./store.ts";
+import { describeTokenSource, loadToken } from "./telegram/config.ts";
 
 // `agent-tasks doctor`: is this machine ready to run scheduled tasks?
 
@@ -260,6 +261,24 @@ function machineChecks(ctx: Context, config: UserConfig): Check[] {
   return sshMachines(config).map((target) => checkRegisteredMachine(target, ctx.env).check);
 }
 
+/**
+ * With a `telegram` section: the bot token can be read (from pass or the
+ * environment). It is never shown, only where it came from.
+ */
+function telegramCheck(ctx: Context, config: UserConfig): Check[] {
+  const telegram = config.telegram;
+  if (!telegram) return [];
+  const where = describeTokenSource(telegram.token);
+  try {
+    loadToken(telegram.token, ctx.env, exec);
+  } catch (err) {
+    const hint = "pass" in telegram.token ? "unlock GPG (pass show it once) or fix the entry" : "set the variable in the runner's environment";
+    return [fail("telegram.token", (err as Error).message, hint)];
+  }
+  const channels = Object.keys(telegram.channels).sort().join(", ");
+  return [ok("telegram.token", `Telegram token read from ${where}; channels: ${channels} (default ${telegram.default_channel})`)];
+}
+
 export function doctorChecks(ctx: Context, dirs: InstallDirs): Check[] {
   const config = configChecks(ctx);
   const { loaded } = config;
@@ -270,6 +289,6 @@ export function doctorChecks(ctx: Context, dirs: InstallDirs): Check[] {
   if (loaded) checks.push(...terminalChecks(ctx, loaded), ...clientEnvChecks(loaded));
   checks.push(...skillChecks(ctx, loaded, dirs));
   if (loaded && hub) checks.push(...hubChecks(ctx, hub.ssh));
-  if (loaded && !hub) checks.push(...machineChecks(ctx, loaded.config), heartbeatCheck(ctx, ctx.paths, loaded));
+  if (loaded && !hub) checks.push(...machineChecks(ctx, loaded.config), ...telegramCheck(ctx, loaded.config), heartbeatCheck(ctx, ctx.paths, loaded));
   return checks;
 }

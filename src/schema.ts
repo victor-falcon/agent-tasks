@@ -81,6 +81,11 @@ export interface Task {
    * notifier's own `events`. Null: the notifiers' `events` decide. `[]`: never.
    */
   notify?: TaskNotifyEvent[] | null;
+  /**
+   * The Telegram channel (a name from `telegram.channels`) `agent-tasks send`
+   * writes to from this task's runs. Null: resolved from the config.
+   */
+  channel?: string | null;
   enabled: boolean;
   created_at: string;
   created_by?: { cwd?: string; session?: string | null } | null;
@@ -231,6 +236,16 @@ export function checkMachineName(c: Checker, value: unknown): void {
   }
 }
 
+export const CHANNEL_NAME_RE = /^[a-z][a-z0-9_-]*$/;
+
+/** A Telegram channel name (a key of `telegram.channels`, a task's `channel`…). */
+export function checkChannelName(c: Checker, value: unknown, { nullable = false } = {}): void {
+  if (value === undefined || (value === null && nullable)) return;
+  if (typeof value !== "string" || !CHANNEL_NAME_RE.test(value)) {
+    c.fail(`must be a channel name: lowercase letters, digits, _ and -, starting with a letter (got ${JSON.stringify(value)})`);
+  }
+}
+
 /** A task's (or profile's, or default) `notify`: a list of run events, possibly empty. */
 export function checkNotify(c: Checker, value: unknown, { nullable = false } = {}): void {
   if (value === undefined || (value === null && nullable)) return;
@@ -320,6 +335,7 @@ export const TASK_FIELDS = [
   "retries",
   "keep_open",
   "notify",
+  "channel",
   "enabled",
   "created_at",
   "created_by",
@@ -363,6 +379,7 @@ export function taskErrors(value: unknown): string[] {
   }
   checkEnum(c.at("keep_open"), value.keep_open, KEEP_OPEN_VALUES, { nullable: true });
   checkNotify(c.at("notify"), value.notify, { nullable: true });
+  checkChannelName(c.at("channel"), value.channel, { nullable: true });
   if (typeof value.enabled !== "boolean") c.at("enabled").fail("must be a boolean");
   checkTimestamp(c.at("created_at"), value.created_at);
   checkTimestamp(c.at("updated_at"), value.updated_at);

@@ -178,6 +178,13 @@ follow up with it"), and use them when the user asks:
 Both can be changed later with `agent-tasks edit <id>` (`--notify ""` goes
 back to the default from the user's config).
 
+When the user wants the agent to message them (a report or summary on
+Telegram, "send me…"), say so in the instructions ("send me a summary of what
+changed"): the agent sends it with `agent-tasks send`. Where it goes is the
+task's `--channel <name>`, one of the user's Telegram channels (the
+`telegram.channels` of their config; unset, their default channel). Set it
+only when the user names a chat, e.g. `--channel important`.
+
 Then tell the user the task **id** and the **next runs** that `add` printed.
 
 ## 4. Manage

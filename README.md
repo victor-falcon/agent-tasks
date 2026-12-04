@@ -91,6 +91,9 @@ Vim keys, the mouse or a command palette (`:`; `?` lists the keys). Open the
 same dashboard anywhere with `agent-tasks top`, or get a one-screen check
 with `agent-tasks status`.
 
+Notifications can also go to Telegram, and a task's agent can message you
+there with `agent-tasks send` (see [the guide](doc/guide.md)).
+
 When an agent is stuck on a question, the run shows as blocked and you get
 a notification; `agent-tasks attach <run_ref>` (or `a` in the dashboard)
 takes you to its tab.

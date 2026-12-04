@@ -260,9 +260,21 @@ agent-tasks edit nightly-cleanup --retries 2 --timeout 1h
   `agent-tasks attach <run_ref>` to get back to it.
 
 Notifications go to the `notifiers` in the config: a desktop notification by
-default, for `failed`, `timed_out` and `blocked`, or any command (e.g. one
-that sends a message to your phone). See
+default, for `failed`, `timed_out` and `blocked`, a Telegram message
+(`{ "type": "telegram", "events": [...], "channel": "log" }`, with the bot in
+the config's `telegram` section), or any command. See
 [roadmap/runner.md](roadmap/runner.md#notifications-notifiers).
+
+With a `telegram` section, the agent of a run can also write to you:
+`agent-tasks send` (text as arguments or on stdin, `--html` for Telegram
+HTML) sends a message to the task's channel. Pick it per task with
+`--channel <name>` (one of `telegram.channels`; unset, it is
+`defaults.channel` or `telegram.default_channel`):
+
+```sh
+agent-tasks edit weekly-deps-report --channel important
+echo "Deploy done" | agent-tasks send --channel log
+```
 
 ## Tasks that need credentials
 

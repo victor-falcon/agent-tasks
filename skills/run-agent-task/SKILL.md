@@ -50,3 +50,25 @@ Rules:
   consent, a 2FA code, a browser login), don't try to get around it: do what
   the task says for that case, or ask and wait, telling them exactly what to
   do (e.g. the URL to open).
+
+## Messages to the person (Telegram)
+
+When the task asks you to send the person a message, a report or a summary
+(on Telegram, "to my phone", "send me…"), use `agent-tasks send`. It goes to
+the task's channel by default, and a reply to it is traced back to this run:
+
+```sh
+agent-tasks send <<'EOF'
+Deploy done: 3 services updated, no errors.
+EOF
+agent-tasks send --html "<b>Weekly report</b>: 2 open issues, see <code>report.md</code>"
+```
+
+- `--html` uses Telegram HTML: only `<b>`, `<i>`, `<code>`, `<pre>` and
+  `<a href="…">`; escape `&`, `<` and `>` in the text as `&amp;`, `&lt;`,
+  `&gt;`. If Telegram rejects it, it is sent as plain text (a warning says so).
+- Always give the text, as arguments or a heredoc as above: with neither,
+  `send` waits for stdin.
+- `--channel <name>` only when the task names another channel.
+- Never call the Telegram API yourself or read the bot token: `send` does it.
+- `send` is not `finish`: still end with `finish`.

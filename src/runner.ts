@@ -270,10 +270,10 @@ class Runner {
     this.out.emit({ kind: "warning", at, message }, { type: "warning", at: this.stamp(at), message });
   }
 
-  private notify(ctx: Context, items: NotifyItem[]): void {
+  private async notify(ctx: Context, items: NotifyItem[]): Promise<void> {
     if (items.length === 0) return;
     try {
-      for (const w of dispatchNotifications(ctx, items, this.notifierDeps).warnings) this.warn(ctx.now, w);
+      for (const w of (await dispatchNotifications(ctx, items, this.notifierDeps)).warnings) this.warn(ctx.now, w);
     } catch (err) {
       this.warn(ctx.now, `notifiers failed: ${errorText(err)}`);
     }
@@ -304,11 +304,11 @@ class Runner {
       this.out.agent("idle", true);
       if (stale) this.warn(startedAt, `took over a stale lock from pid ${stale.pid} (started ${stale.started_at})`);
       // `--once` is for testing and for schedulers that call it at their own pace: no gap to report.
-      if (previousTick && !this.opts.once) this.reportGap(startedAt, previousTick.at);
+      if (previousTick && !this.opts.once) await this.reportGap(startedAt, previousTick.at);
 
       while (!this.deps.signal.aborted) {
         const at = this.deps.now();
-        if (!this.tickOnce(at) && this.opts.once) exitCode = 1;
+        if (!(await this.tickOnce(at)) && this.opts.once) exitCode = 1;
         if (this.opts.once) break;
         this.out.status(this.status);
         await this.deps.sleep(Math.max(0, this.status.next_tick!.getTime() - this.deps.now().getTime()), this.deps.signal);
@@ -324,20 +324,20 @@ class Runner {
   }
 
   /** The heartbeat came back after a gap: say how long nothing ticked. */
-  private reportGap(startedAt: Date, lastTickAt: string): void {
+  private async reportGap(startedAt: Date, lastTickAt: string): Promise<void> {
     const last = new Date(lastTickAt);
     const gap = startedAt.getTime() - last.getTime();
     if (gap <= 2 * this.everyMs) return;
     this.out.emit({ kind: "recovered", at: startedAt, last_tick: last, gap_ms: gap }, { type: "runner_recovered", at: this.stamp(startedAt), last_tick: lastTickAt, gap_ms: gap });
     try {
-      this.notify(this.deps.context(startedAt), [{ type: "runner_recovered", run_ref: null, task_id: null, message: `no ticks for ${formatDuration(gap)} (last tick ${lastTickAt})` }]);
+      await this.notify(this.deps.context(startedAt), [{ type: "runner_recovered", run_ref: null, task_id: null, message: `no ticks for ${formatDuration(gap)} (last tick ${lastTickAt})` }]);
     } catch (err) {
       this.warn(startedAt, `notifiers failed: ${errorText(err)}`);
     }
   }
 
   /** One tick: run it, show and notify its events, update the lock. Returns false when the tick threw. */
-  private tickOnce(at: Date): boolean {
+  private async tickOnce(at: Date): Promise<boolean> {
     const { status } = this;
     if (dayOf(at, this.timezone) !== this.day) {
       this.day = dayOf(at, this.timezone);
@@ -356,7 +356,7 @@ class Runner {
         this.out.emit({ kind: "event", at, event });
         tallyToday(status.today, event);
       }
-      this.notify(ctx, this.freshAnomalies(events.filter(isNotifyItem)));
+      await this.notify(ctx, this.freshAnomalies(events.filter(isNotifyItem)));
       status.health = result.errors.length > 0 ? "degraded" : "healthy";
     } catch (err) {
       ok = false;

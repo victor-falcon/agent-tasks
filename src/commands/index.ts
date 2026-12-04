@@ -22,6 +22,7 @@ import run from "./run.ts";
 import runner from "./runner.ts";
 import runnerStatus from "./runner-status.ts";
 import runs from "./runs.ts";
+import send from "./send.ts";
 import sessionClose from "./session-close.ts";
 import sessionRead from "./session-read.ts";
 import sessionStatus from "./session-status.ts";
@@ -64,6 +65,7 @@ export const commands: Command[] = [
   runner,
   runnerStatus,
   runs,
+  send,
   sessionClose,
   sessionRead,
   sessionStatus,
