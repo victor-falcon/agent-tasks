@@ -322,7 +322,7 @@ class Runner {
         await this.deps.sleep(Math.max(0, this.status.next_tick!.getTime() - this.deps.now().getTime()), this.deps.signal);
       }
     } finally {
-      await this.chat?.stop();
+      await this.chat?.stop().catch((err: unknown) => this.warn(this.deps.now(), `the chat listener did not stop cleanly: ${errorText(err)}`));
       releaseRunnerLock(this.paths, this.lock.pid);
       const final: StatusInfo = { ...this.status, health: this.opts.once ? this.status.health : "stopped", next_tick: null };
       const stoppedAt = this.deps.now();

@@ -1,10 +1,14 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { ResolvedAgent } from "../config.ts";
+import { formatDuration } from "../duration.ts";
 import { AgentTasksError } from "../errors.ts";
 import { type Env, homeDir } from "../paths.ts";
 import type { TelegramMessage } from "../telegram/index.ts";
+import { type SpawnRequest, type SpawnResult, spawnAsync } from "./spawn.ts";
 import type { ReplyContext } from "./state.ts";
+
+export type { SpawnRequest, SpawnResult } from "./spawn.ts";
 
 // The chat's agent: a headless Claude Code session (`claude -p`) per
 // conversation, resumed for each next message. What it is told (the system
@@ -63,7 +67,7 @@ export interface PromptInput {
   tasks: string | null;
 }
 
-/** The turn's prompt, as the old telegram-listen composed it. */
+/** The turn's prompt. */
 export function composePrompt(input: PromptInput): string {
   const parts: string[] = [];
   if (input.tasks !== null) parts.push(`(New conversation. Their scheduled agent-tasks, id: title (folder):\n${input.tasks})\n\n`);
@@ -103,61 +107,23 @@ export function agentArgv(agent: ResolvedAgent, system: string, prompt: string, 
   return [agent.command, ...agent.args, ...flags];
 }
 
-export interface SpawnRequest {
-  argv: string[];
-  cwd: string;
-  env: Record<string, string>;
-  timeoutMs: number;
-  /** Kills the agent (the runner stopping). */
-  signal: AbortSignal;
-}
-
-export interface SpawnResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
-  aborted: boolean;
-}
-
 export type SpawnAgent = (req: SpawnRequest) => Promise<SpawnResult>;
 
-/** Runs the agent without blocking the event loop (the runner's ticks go on meanwhile). */
-export const spawnAgent: SpawnAgent = async (req) => {
-  let proc;
-  try {
-    proc = Bun.spawn(req.argv, { cwd: req.cwd, env: req.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  } catch (err) {
-    throw new AgentTasksError("chat_agent", `could not run ${req.argv[0]}: ${(err as Error).message}`);
-  }
-  let timedOut = false;
-  let aborted = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    proc.kill();
-  }, req.timeoutMs);
-  const onAbort = () => {
-    aborted = true;
-    proc.kill();
-  };
-  req.signal.addEventListener("abort", onAbort, { once: true });
-  if (req.signal.aborted) onAbort();
-  try {
-    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    return { code, stdout, stderr, timedOut, aborted };
-  } finally {
-    clearTimeout(timer);
-    req.signal.removeEventListener("abort", onAbort);
-  }
-};
+/** Runs the agent asynchronously, in its own process group (see `spawnAsync`). */
+export const spawnAgent: SpawnAgent = spawnAsync;
 
 /** The end of a long text, for an error message. */
 const tail = (text: string) => text.trim().slice(-300);
 
+/** `--resume` named a session claude no longer has (cleaned up, or another folder). */
+export function sessionNotFound(result: SpawnResult): boolean {
+  return !result.timedOut && !result.aborted && /no conversation found/i.test(`${result.stderr}\n${result.stdout}`);
+}
+
 /** The answer and session of `claude -p --output-format json`'s output; throws what went wrong. */
-export function parseAgentOutput(result: SpawnResult): { answer: string; sessionId: string | null } {
+export function parseAgentOutput(result: SpawnResult, timeoutMs: number): { answer: string; sessionId: string | null } {
   if (result.aborted) throw new AgentTasksError("chat_agent", "the runner stopped while the agent was working");
-  if (result.timedOut) throw new AgentTasksError("chat_agent", `the agent took more than ${AGENT_TIMEOUT_MS / 60_000} min and was stopped`);
+  if (result.timedOut) throw new AgentTasksError("chat_agent", `the agent took more than ${formatDuration(timeoutMs)} and was stopped`);
   let out: { result?: unknown; session_id?: unknown; is_error?: unknown };
   try {
     out = JSON.parse(result.stdout) as typeof out;

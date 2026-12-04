@@ -1,10 +1,11 @@
 import type { ResolvedAgent } from "../config.ts";
 import { AgentTasksError } from "../errors.ts";
 import type { DataPaths, Env } from "../paths.ts";
-import { describeTokenSource, loadToken, TelegramApiError, TelegramBot, type TelegramConfig, type TelegramDeps, type TelegramMessage } from "../telegram/index.ts";
-import { agentEnv, isActionable, messageText, type SpawnAgent, spawnAgent } from "./agent.ts";
-import { type ChatDeps, type ChatLogLine, handleMessage, preview } from "./handle.ts";
-import { type ListenerStatus, newMessage, readOffset, recordMessage, writeListenerStatus, writeOffset } from "./state.ts";
+import { describeTokenSource, loadToken, TelegramApiError, TelegramBot, type TelegramConfig, type TelegramDeps, type TelegramMessage, tokenFromPass } from "../telegram/index.ts";
+import { agentEnv, imageFileId, isActionable, messageText, type SpawnAgent, spawnAgent } from "./agent.ts";
+import { type ChatDeps, type ChatLogLine, handleMessage, preview, react } from "./handle.ts";
+import { spawnAsync } from "./spawn.ts";
+import { failUnfinished, type ListenerStatus, newMessage, readOffset, recordMessage, writeListenerStatus, writeOffset } from "./state.ts";
 
 // The chat listener (doc/roadmap/chat.md): inside `agent-tasks runner`, it
 // long-polls the bot for the owner's messages in every channel and answers
@@ -20,6 +21,8 @@ export const POLL_TIMEOUT_SEC = 50;
 export const CONFLICT_BACKOFF_MS = 60_000;
 /** After any other error, wait this long, doubling up to `MAX_BACKOFF_MS`. */
 const FIRST_BACKOFF_MS = 10_000;
+/** Stopping waits at most this long for the channels' last Telegram calls (a killed agent's 😢). */
+const STOP_GRACE_MS = 15_000;
 const MAX_BACKOFF_MS = 5 * 60_000;
 
 export interface ListenerDeps {
@@ -97,7 +100,17 @@ export class ChatListener {
   /** Starts polling; returns at once. */
   start(): void {
     this.saveStatus();
-    this.loop = this.run().catch((err) => this.fail(`the chat listener stopped: ${errorText(err)}`));
+    try {
+      for (const m of failUnfinished(this.deps.paths, this.deps.now(), "the runner stopped before answering it")) {
+        this.log(m.channel, `message ${m.message_id} was left ${m.status} by the last runner; marked failed (replay it with agent-tasks chat replay ${m.message_id})`, "error");
+      }
+    } catch (err) {
+      this.fail(`could not read state/chat/messages.jsonl: ${errorText(err)}`);
+    }
+    this.loop = this.run().catch((err) => {
+      this.status.stopped_at = this.deps.now().toISOString();
+      this.fail(`the listener stopped: ${errorText(err)}`);
+    });
   }
 
   /**
@@ -107,7 +120,8 @@ export class ChatListener {
   async stop(): Promise<void> {
     this.controller.abort();
     await this.loop;
-    await Promise.all(this.queues.values());
+    // Bounded: the runner releases its lock after this, even if Telegram is unreachable.
+    await Promise.race([Promise.all(this.queues.values()), Bun.sleep(STOP_GRACE_MS)]);
     this.status.stopped_at = this.deps.now().toISOString();
     this.saveStatus();
   }
@@ -117,9 +131,10 @@ export class ChatListener {
     let backoff = FIRST_BACKOFF_MS;
     while (!this.signal.aborted) {
       try {
-        const token = loadToken(this.deps.telegram.token, this.deps.telegramDeps.env, this.deps.telegramDeps.exec);
+        const token = await this.readToken();
+        // sendToChannel (the answers) finds it here instead of running pass again.
         this.deps.telegramDeps.tokenCache?.set(JSON.stringify(this.deps.telegram.token), token);
-        const bot = new TelegramBot(token, { apiBase: this.deps.telegramDeps.apiBase, fetch: this.deps.telegramDeps.fetch });
+        const bot = new TelegramBot(token, { apiBase: this.deps.telegramDeps.apiBase, fetch: this.deps.telegramDeps.fetch, timeoutMs: this.deps.telegramDeps.timeoutMs });
         const me = await bot.getMe();
         this.status.bot_username = me.username ?? null;
         this.saveStatus();
@@ -134,6 +149,20 @@ export class ChatListener {
       }
     }
     return null;
+  }
+
+  /** The token; `pass` runs asynchronously (a locked GPG agent must not hold up the ticks). */
+  private async readToken(): Promise<string> {
+    const source = this.deps.telegram.token;
+    if (!("pass" in source)) return loadToken(source, this.deps.telegramDeps.env, this.deps.telegramDeps.exec);
+    const env = Object.fromEntries(Object.entries(this.deps.telegramDeps.env).filter((e): e is [string, string] => e[1] !== undefined));
+    let result;
+    try {
+      result = await spawnAsync({ argv: ["pass", "show", source.pass], cwd: "/", env, timeoutMs: 30_000, signal: this.signal });
+    } catch (err) {
+      throw new AgentTasksError("telegram_token", `could not run pass to read the Telegram token: ${errorText(err)}`);
+    }
+    return tokenFromPass(source, result);
   }
 
   private async run(): Promise<void> {
@@ -168,7 +197,12 @@ export class ChatListener {
         } catch (err) {
           this.fail(`could not save the offset: ${errorText(err)}`);
         }
-        if (update.message) this.receive(bot, update.message);
+        if (!update.message) continue;
+        try {
+          this.receive(bot, update.message);
+        } catch (err) {
+          this.fail(`could not take message ${update.message.message_id}: ${errorText(err)}`);
+        }
       }
     }
   }
@@ -186,9 +220,14 @@ export class ChatListener {
       return;
     }
     recordMessage(this.deps.paths, base);
-    this.log(channel, `message ${msg.message_id} received${text ? `: "${preview(text)}"` : ""}${msg.photo || msg.document ? " (image)" : ""}`);
+    this.log(channel, `message ${msg.message_id} received${text ? `: "${preview(text)}"` : ""}${imageFileId(msg) ? " (image)" : ""}`);
+    void react(bot, msg.chat.id, msg.message_id, "👀");
     const previous = this.queues.get(channel) ?? Promise.resolve();
-    const next = previous.then(() => handleMessage(this.chatDeps(bot), channel, msg)).then(() => {});
+    // handleMessage reports its own failures; the catch keeps one unexpected throw from stopping the channel's queue.
+    const next = previous.then(() => handleMessage(this.chatDeps(bot), channel, msg)).then(
+      () => {},
+      (err: unknown) => this.log(channel, `message ${msg.message_id}: ${errorText(err)}`, "error"),
+    );
     this.queues.set(channel, next);
   }
 

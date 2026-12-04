@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { agentArgv, agentEnv, composePrompt, type SpawnRequest, type SpawnResult } from "../src/chat/agent.ts";
 import type { ChatLogLine } from "../src/chat/handle.ts";
 import { ChatListener, CONFLICT_BACKOFF_MS, type ListenerDeps } from "../src/chat/listener.ts";
-import { IDLE_CLOSE_MS, readConversations, readListenerStatus, readMessages, readOffset, writeConversations } from "../src/chat/state.ts";
+import { spawnAsync } from "../src/chat/spawn.ts";
+import { IDLE_CLOSE_MS, newMessage, readConversations, readListenerStatus, readMessages, readOffset, recordMessage, writeConversations } from "../src/chat/state.ts";
 import { commands } from "../src/commands/index.ts";
 import { createContext } from "../src/context.ts";
 import { runRunner } from "../src/runner.ts";
@@ -131,6 +132,22 @@ describe("the agent", () => {
     expect(prompt).toContain("(New conversation. Their scheduled agent-tasks, id: title (folder):\n- demo: Demo (~/x))");
     expect(prompt).toContain("(They are replying to your earlier answer, posted by the agent-tasks run demo/20261117T080000Z:\n«Report»)");
     expect(prompt).toContain("¿y esto?\n\n(They attached an image, saved at /tmp/x.jpg.");
+  });
+});
+
+describe("spawning", () => {
+  test("a timeout kills the whole group, even a child that holds the output open", async () => {
+    const started = Date.now();
+    const result = await spawnAsync({ argv: ["/bin/sh", "-c", "echo partial; sleep 30 & sleep 30"], cwd: home.root, env: { PATH: process.env.PATH! }, timeoutMs: 200, signal: new AbortController().signal });
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(result).toMatchObject({ timedOut: true, aborted: false, stdout: "partial\n" });
+  });
+
+  test("a background child left holding the pipes doesn't keep the answer waiting", async () => {
+    const started = Date.now();
+    const result = await spawnAsync({ argv: ["/bin/sh", "-c", "(sleep 30 &) ; echo '{\"result\":\"ok\"}'"], cwd: home.root, env: { PATH: process.env.PATH! }, timeoutMs: 10_000, signal: new AbortController().signal });
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(result).toMatchObject({ code: 0, timedOut: false, stdout: '{"result":"ok"}\n' });
   });
 });
 
@@ -283,9 +300,147 @@ describe("the listener", () => {
     await h.stop();
     expect(readMessages(home.paths).map((m) => [m.status, m.error])).toEqual([
       ["failed", "the runner stopped while the agent was working"],
-      ["failed", "the runner stopped before answering it"],
+      ["failed", `the runner stopped before answering it (replay it with agent-tasks chat replay ${queued.message_id})`],
     ]);
     expect(h.spawns).toHaveLength(1);
+    // The killed one is told; the one that never started only gets 😢.
+    expect(reactions(working.message_id)).toEqual(["👀", "😢"]);
+    expect(callsFor("sendMessage", working.message_id)).toHaveLength(1);
+    expect(reactions(queued.message_id)).toEqual(["👀", "😢"]);
+    expect(callsFor("sendMessage", queued.message_id)).toEqual([]);
+  });
+
+  test("messages a killed runner left queued or working are marked failed on start", async () => {
+    const at = new Date().toISOString();
+    recordMessage(home.paths, newMessage({ channel: "log", chat_id: LOG_CHAT, message_id: 5, status: "working", received_at: at, text: "a medias" }));
+    const h = harness();
+    await waitFor(() => readListenerStatus(home.paths)?.bot_username, "the listener connected");
+    await h.stop();
+    expect(readMessages(home.paths)[0]).toMatchObject({ status: "failed", error: "the runner stopped before answering it" });
+    expect(h.lines[0]).toMatchObject({ channel: "log", level: "error", message: "message 5 was left working by the last runner; marked failed (replay it with agent-tasks chat replay 5)" });
+  });
+
+  test("a session claude no longer has: the message opens a new conversation instead", async () => {
+    const at = new Date().toISOString();
+    writeConversations(home.paths, { log: { session_id: "gone-session", started_at: at, last_at: at, messages: 4 } });
+    const h = harness({ spawn: async (req) => (req.argv.includes("--resume") ? { code: 1, stdout: "", stderr: "No conversation found with session ID: gone-session", timedOut: false, aborted: false } : done(claudeJson("nuevo", "sess-new"))) });
+    const msg = h.push(LOG_CHAT, "hola");
+    const record = await waitFor(settledMsg(msg.message_id), "the answer");
+    await h.stop();
+    expect(record).toMatchObject({ status: "answered", session_id: "sess-new", new_conversation: true });
+    expect(promptOf(h.spawns[1]!)).toContain("New conversation");
+    expect(readConversations(home.paths).log).toMatchObject({ session_id: "sess-new", messages: 1 });
+  });
+
+  test("Telegram failing to take the answer: the answer is kept, and the failure says where", async () => {
+    const h = harness({ spawn: async () => done(claudeJson("Hecho: <b>x</b>")) });
+    fake.failRepliesTo = nextMessageId;
+    const msg = h.push(LOG_CHAT, "hazlo");
+    const record = await waitFor(settledMsg(msg.message_id), "the failure");
+    await h.stop();
+    expect(record).toMatchObject({ status: "failed", answer: "Hecho: <b>x</b>", session_id: "sess-1" });
+    expect(record.error).toBe("the agent answered, but sending it failed (Telegram refused sendMessage: Internal Server Error); the answer is in agent-tasks chat status --json");
+    expect(readConversations(home.paths).log?.session_id).toBe("sess-1");
+  });
+
+  test("a reply to a run's report says which run; an image is downloaded and named", async () => {
+    recordSent(home.paths, { at: new Date().toISOString(), channel: "log", chat_id: LOG_CHAT, message_id: 9000, run_ref: "demo/20261117T080000Z", by: "send" });
+    fake.file("photo-big", "photos/file_1.png", new Uint8Array([1, 2, 3]));
+    const h = harness();
+    const msg = h.push(LOG_CHAT, "", { text: undefined, caption: "¿qué es esto?", photo: [{ file_id: "photo-small" }, { file_id: "photo-big" }], reply_to_message: { message_id: 9000, chat: { id: LOG_CHAT }, from: { id: 1, is_bot: true }, text: "Weekly report" } });
+    const record = await waitFor(settledMsg(msg.message_id), "the answer");
+    await h.stop();
+    expect(record.reply_to).toEqual({ message_id: 9000, from_bot: true, run_ref: "demo/20261117T080000Z", text: "Weekly report" });
+    expect(record.image).toBe(join(home.paths.stateDir, "chat", "inbox", `log_m1001_${msg.message_id}.png`));
+    expect(readFileSync(record.image!)).toEqual(Buffer.from([1, 2, 3]));
+    const prompt = promptOf(h.spawns[0]!);
+    expect(prompt).toContain("(They are replying to your earlier answer, posted by the agent-tasks run demo/20261117T080000Z:\n«Weekly report»)");
+    expect(prompt).toContain(`¿qué es esto?\n\n(They attached an image, saved at ${record.image}.`);
+  });
+
+  test("a failure: 😢 and “No pude responder” in the chat, failed on disk", async () => {
+    const h = harness({ spawn: async () => done(claudeJson("API Error: overloaded", "sess-x", true)) });
+    const msg = h.push(LOG_CHAT, "hola");
+    const record = await waitFor(settledMsg(msg.message_id), "the failure");
+    await h.stop();
+    expect(record).toMatchObject({ status: "failed", error: "the agent failed: API Error: overloaded" });
+    expect(reactions(msg.message_id)).toEqual(["👀", "😢"]);
+    expect(callsFor("sendMessage", msg.message_id).map((c) => c.params.text)).toEqual(["⚠️ No pude responder: <code>the agent failed: API Error: overloaded</code>"]);
+    expect(readConversations(home.paths)).toEqual({});
+    expect(h.lines.find((l) => l.level === "error")?.message).toBe(`message ${msg.message_id} failed: the agent failed: API Error: overloaded`);
+  });
+
+  test("output that isn't claude's JSON fails with the end of stderr", async () => {
+    const h = harness({ spawn: async () => ({ code: 127, stdout: "", stderr: "claude: command not found", timedOut: false, aborted: false }) });
+    const msg = h.push(LOG_CHAT, "hola");
+    expect((await waitFor(settledMsg(msg.message_id), "the failure")).error).toBe("the agent exited with 127: claude: command not found");
+    await h.stop();
+  });
+
+  test("409 Conflict: one warning, backs off a minute, recovers", async () => {
+    fake.conflict = true;
+    const h = harness();
+    await waitFor(() => h.sleeps.length >= 3, "a few back-offs");
+    expect(readListenerStatus(home.paths)).toMatchObject({ conflict: true, last_error: expect.stringContaining("409 Conflict") });
+    fake.conflict = false;
+    const msg = h.push(LOG_CHAT, "hola");
+    await waitFor(settledMsg(msg.message_id), "the answer after the conflict");
+    await h.stop();
+    expect(new Set(h.sleeps)).toEqual(new Set([CONFLICT_BACKOFF_MS]));
+    expect(h.lines.filter((l) => l.message.includes("409"))).toHaveLength(1);
+    expect(h.lines.some((l) => l.message === "polling works again")).toBe(true);
+    expect(readListenerStatus(home.paths)).toMatchObject({ conflict: false, last_error: null });
+  });
+
+  test("stopping kills a working agent and fails what is queued, so they can be replayed", async () => {
+    const h = harness({ spawn: (req) => new Promise((resolve) => req.signal.addEventListener("abort", () => resolve({ code: null, stdout: "", stderr: "", timedOut: false, aborted: true }))) });
+    const working = h.push(LOG_CHAT, "uno");
+    const queued = h.push(LOG_CHAT, "dos");
+    await waitFor(() => statusOf(working.message_id) === "working" && statusOf(queued.message_id) === "queued", "one working, one queued");
+    await h.stop();
+    expect(readMessages(home.paths).map((m) => [m.status, m.error])).toEqual([
+      ["failed", "the runner stopped while the agent was working"],
+      ["failed", `the runner stopped before answering it (replay it with agent-tasks chat replay ${queued.message_id})`],
+    ]);
+    expect(h.spawns).toHaveLength(1);
+    // The killed one is told; the one that never started only gets 😢.
+    expect(reactions(working.message_id)).toEqual(["👀", "😢"]);
+    expect(callsFor("sendMessage", working.message_id)).toHaveLength(1);
+    expect(reactions(queued.message_id)).toEqual(["👀", "😢"]);
+    expect(callsFor("sendMessage", queued.message_id)).toEqual([]);
+  });
+
+  test("messages a killed runner left queued or working are marked failed on start", async () => {
+    const at = new Date().toISOString();
+    recordMessage(home.paths, newMessage({ channel: "log", chat_id: LOG_CHAT, message_id: 5, status: "working", received_at: at, text: "a medias" }));
+    const h = harness();
+    await waitFor(() => readListenerStatus(home.paths)?.bot_username, "the listener connected");
+    await h.stop();
+    expect(readMessages(home.paths)[0]).toMatchObject({ status: "failed", error: "the runner stopped before answering it" });
+    expect(h.lines[0]).toMatchObject({ channel: "log", level: "error", message: "message 5 was left working by the last runner; marked failed (replay it with agent-tasks chat replay 5)" });
+  });
+
+  test("a session claude no longer has: the message opens a new conversation instead", async () => {
+    const at = new Date().toISOString();
+    writeConversations(home.paths, { log: { session_id: "gone-session", started_at: at, last_at: at, messages: 4 } });
+    const h = harness({ spawn: async (req) => (req.argv.includes("--resume") ? { code: 1, stdout: "", stderr: "No conversation found with session ID: gone-session", timedOut: false, aborted: false } : done(claudeJson("nuevo", "sess-new"))) });
+    const msg = h.push(LOG_CHAT, "hola");
+    const record = await waitFor(settledMsg(msg.message_id), "the answer");
+    await h.stop();
+    expect(record).toMatchObject({ status: "answered", session_id: "sess-new", new_conversation: true });
+    expect(promptOf(h.spawns[1]!)).toContain("New conversation");
+    expect(readConversations(home.paths).log).toMatchObject({ session_id: "sess-new", messages: 1 });
+  });
+
+  test("Telegram failing to take the answer: the answer is kept, and the failure says where", async () => {
+    fake.rejectHtmlContaining = "Hola";
+    const h = harness({ spawn: async () => done(claudeJson("Hola <b>x</b>")) });
+    // Plain text is refused too: make the fallback fail by stopping the server mid-way is overkill;
+    // instead the HTML fallback succeeds, so check that path, then a hard failure below.
+    const ok = h.push(LOG_CHAT, "uno");
+    expect(await waitFor(settledMsg(ok.message_id), "the answer")).toMatchObject({ status: "answered" });
+    expect(callsFor("sendMessage", ok.message_id).map((c) => [c.params.parse_mode ?? "plain", c.params.text])).toEqual([["HTML", "Hola <b>x</b>"], ["plain", "Hola x"]]);
+    await h.stop();
   });
 });
 

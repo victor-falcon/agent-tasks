@@ -27,10 +27,16 @@ agent answers or does the work, you follow up. It replaces the old standalone
 - The agent is the config's `agent` (as resolved for the work folder: a
   profile matching it applies), so an alias or wrapper of `claude` works as
   long as it takes `claude -p`'s flags. It runs in `~/Projects` (or the home
-  folder when there is none) with a 20-minute limit, and without
+  folder when there is none) with a 20-minute limit (then its whole process
+  group is killed), and without
   `ANTHROPIC_API_KEY`, `CLAUDECODE` or `CLAUDE_CODE_*` in its environment
   (so it uses the subscription and does not think it runs inside another
-  session).
+  session). It runs with `--dangerously-skip-permissions`, like the old
+  service: whatever you write in these chats, it can do on this machine. Only
+  `owner_id`'s messages reach it, but text they quote (a reply) or show (an
+  image) goes to it too.
+- When `--resume` names a session Claude no longer has, the message opens a
+  new conversation instead of failing.
 - **What the agent is told**: it talks through Telegram, in the channel's
   chat (its `label`); answers in Spanish, short, in Telegram HTML only. The
   first turn of a conversation lists your tasks (`id: title (folder)`). A
@@ -38,10 +44,13 @@ agent answers or does the work, you follow up. It replaces the old standalone
   agent-tasks run <run_ref>" when the record of sent messages
   (`state/chat/sent.jsonl`) knows which run posted it. An image is saved in
   `state/chat/inbox/` and the agent is told to read it.
-- **Feedback in the chat**: 👀 when the message is taken, "typing…" every
+- **Feedback in the chat**: 👀 as soon as the message is received (also when
+  it waits behind another one), "typing…" every
   5 s while the agent works, the answer as a reply (split in several messages
   when long; as plain text when Telegram refuses its HTML), then 👍. On a
-  failure: 😢 and "⚠️ No pude responder: <code>…</code>". The answers are
+  failure: 😢 and "⚠️ No pude responder: <code>…</code>". When the agent
+  answered but Telegram refused the answer, the answer is kept in
+  `messages.jsonl` (`chat status --json`), so nothing has to run twice. The answers are
   recorded in `sent.jsonl` (`by: "chat"`), so a reply to one is known to be a
   reply to the agent.
 
@@ -71,14 +80,24 @@ down, the `pass` entry locked) back off from 10 s up to 5 minutes, one line
 per distinct error.
 
 **Stopping** (q, Ctrl-C, SIGTERM) aborts the poll at once and kills an agent
-that is working: its message, and any still queued, is answered with 😢 and
-recorded as `failed` ("the runner stopped…"), so it can be replayed. The
-Claude session itself is kept: the next message resumes it.
+that is working (its process group: SIGTERM, then SIGKILL after 5 s). Its
+message gets 😢 and "No pude responder"; messages still queued behind it only
+get 😢. All are recorded as `failed` ("the runner stopped…"), so they can be
+replayed. Stopping waits at most 15 s for those last Telegram calls. The
+Claude session itself is kept: the next message resumes it. When the runner
+dies without stopping (killed, the machine down), the next runner marks the
+messages it left queued or working as `failed`, with a line saying so.
+
+**Moving from `telegram-listen`**: stop the old service before starting a
+runner with this section. Its offset, conversation and `threads.jsonl` are not
+carried over: the first poll gets what Telegram still holds (older than 30
+minutes is ignored), and replies to messages it sent are not traced to a run.
 
 ## State (`<data_dir>/state/chat/`)
 
 Plain files, so the dashboard and `chat status` read them from another
-process:
+process. The folder is created readable only by you (it holds your messages,
+the answers and the images):
 
 | File | What |
 |---|---|

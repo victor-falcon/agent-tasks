@@ -122,6 +122,11 @@ export function loadToken(source: TokenSource, env: Env, run: Exec): string {
   } catch (err) {
     throw new AgentTasksError("telegram_token", `could not run pass to read the Telegram token: ${(err as Error).message}`);
   }
+  return tokenFromPass(source, result);
+}
+
+/** The token in `pass show`'s output, or an error that says why not (never with stdout: it holds the secret). */
+export function tokenFromPass(source: { pass: string }, result: { code: number | null; stdout: string; stderr: string }): string {
   // stdout holds the secret: only stderr may be shown.
   const token = result.code === 0 ? result.stdout.split("\n")[0]?.trim() : "";
   if (!token) {

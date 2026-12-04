@@ -16,6 +16,8 @@ export interface FakeTelegram {
   rejectHtmlContaining: string | null;
   /** `getUpdates` answers 409 Conflict (another client polls the bot) while set. */
   conflict: boolean;
+  /** `sendMessage` replying to this message id fails (Telegram down for the answer). */
+  failRepliesTo: number | null;
   /** Queues an incoming message as an update; returns the message (with its chat and date filled in). */
   push(message: Record<string, any>): Record<string, any>;
   /** Adds a file `getFile` and the download URL serve. */
@@ -35,6 +37,7 @@ export function startFakeTelegram(): FakeTelegram {
     calls: [],
     rejectHtmlContaining: null,
     conflict: false,
+    failRepliesTo: null,
     push(message) {
       const full: Record<string, any> = { date: Math.floor(Date.now() / 1000), ...message };
       messages.set(`${full.chat.id}/${full.message_id}`, full);
@@ -84,6 +87,9 @@ export function startFakeTelegram(): FakeTelegram {
           return ok({ ...rest, message_id: nextId++, chat: { id: params.chat_id }, forward_origin: { type: "user" }, forward_date: original.date });
         }
         case "sendMessage": {
+          if (fake.failRepliesTo !== null && params.reply_parameters?.message_id === fake.failRepliesTo) {
+            return Response.json({ ok: false, error_code: 500, description: "Internal Server Error" }, { status: 500 });
+          }
           if (params.parse_mode === "HTML" && fake.rejectHtmlContaining !== null && String(params.text).includes(fake.rejectHtmlContaining)) {
             return Response.json({ ok: false, error_code: 400, description: "Bad Request: can't parse entities: Unsupported start tag \"foo\" at byte offset 0" }, { status: 400 });
           }

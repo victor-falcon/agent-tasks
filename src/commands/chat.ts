@@ -1,7 +1,7 @@
 import { parseCommandArgs } from "../args.ts";
 import { agentEnv, chatWorkdir, isActionable, messageText, spawnAgent } from "../chat/agent.ts";
-import { type ChatDeps, handleMessage, preview } from "../chat/handle.ts";
-import { type ChatMessage, closeConversation, closesAt, type Conversation, findMessage, listenerAlive, newMessage, readConversations, readListenerStatus, readMessages, recordMessage } from "../chat/state.ts";
+import { type ChatDeps, handleMessage, preview, react } from "../chat/handle.ts";
+import { type ChatMessage, closeConversation, closesAt, findMessage, isOpen, listenerAlive, newMessage, readConversations, readListenerStatus, readMessages, recordMessage } from "../chat/state.ts";
 import { type Context, output } from "../context.ts";
 import { AgentTasksError, UsageError } from "../errors.ts";
 import { clockTimeWithSeconds, formatSpan, relativeTime } from "../output/time.ts";
@@ -14,11 +14,6 @@ import type { Command } from "./types.ts";
 // again, in this process. On a client they are forwarded to the hub.
 
 const timezone = (ctx: Context) => ctx.config.config.timezone ?? systemTimezone();
-
-/** A conversation still open at `now` (not idle for too long). */
-function isOpen(conversation: Conversation | undefined, now: Date): conversation is Conversation {
-  return conversation !== undefined && closesAt(conversation).getTime() > now.getTime();
-}
 
 function statusLine(m: ChatMessage): string {
   switch (m.status) {
@@ -156,8 +151,10 @@ function replayChannel(ctx: Context, telegram: TelegramConfig, messageId: number
     requireChannel(telegram, channel);
     return channel;
   }
-  const seen = readMessages(ctx.paths).findLast((m) => m.message_id === messageId && Object.hasOwn(telegram.channels, m.channel));
-  return seen?.channel ?? telegram.default_channel;
+  // Message ids are per chat: the same id may have been seen in two channels.
+  const seen = new Set(readMessages(ctx.paths).filter((m) => m.message_id === messageId && telegram.channels[m.channel]?.chat_id === m.chat_id).map((m) => m.channel));
+  if (seen.size > 1) throw new UsageError(`message ${messageId} was seen in ${[...seen].sort().join(" and ")}: say which with --channel`);
+  return [...seen][0] ?? telegram.default_channel;
 }
 
 const replay: Command = {
@@ -210,6 +207,7 @@ Options:
     const msg = await fetchMessage(ctx, deps, chatId, messageId);
     if (!isActionable(msg)) throw new AgentTasksError("chat_replay", `message ${messageId} has no text, caption or image`);
     recordMessage(ctx.paths, newMessage({ channel, chat_id: chatId, message_id: messageId, status: "queued", received_at: deps.now().toISOString(), text: messageText(msg), replay: true }));
+    await react(bot, chatId, messageId, "👀");
     const outcome = await handleMessage(deps, channel, msg);
     const record = findMessage(ctx.paths, chatId, messageId);
     output(ctx, { channel, message_id: messageId, status: outcome, message: record }, () =>

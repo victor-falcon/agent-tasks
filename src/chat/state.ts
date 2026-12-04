@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { DataPaths } from "../paths.ts";
 import { pidAlive } from "../runner-lock.ts";
 import { writeJsonAtomic } from "../store.ts";
@@ -21,6 +21,13 @@ type StatePaths = Pick<DataPaths, "stateDir">;
 
 export function chatDir(paths: StatePaths): string {
   return join(paths.stateDir, "chat");
+}
+
+/** Creates state/chat/, readable only by the user: it holds the messages, answers and images. */
+export function ensureChatDir(paths: StatePaths, sub?: string): string {
+  const dir = sub ? join(chatDir(paths), sub) : chatDir(paths);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
 }
 
 export function inboxDir(paths: StatePaths): string {
@@ -51,7 +58,7 @@ export function readOffset(paths: StatePaths): number | null {
 }
 
 export function writeOffset(paths: StatePaths, offset: number): void {
-  mkdirSync(chatDir(paths), { recursive: true });
+  ensureChatDir(paths);
   writeFileSync(file(paths, "offset"), `${offset}\n`);
 }
 
@@ -80,6 +87,7 @@ export function readListenerStatus(paths: StatePaths): ListenerStatus | null {
 }
 
 export function writeListenerStatus(paths: StatePaths, status: ListenerStatus): void {
+  ensureChatDir(paths);
   writeJsonAtomic(file(paths, "listener.json"), status);
 }
 
@@ -109,6 +117,7 @@ export function readConversations(paths: StatePaths): Conversations {
 }
 
 export function writeConversations(paths: StatePaths, conversations: Conversations): void {
+  ensureChatDir(paths);
   writeJsonAtomic(file(paths, "conversations.json"), conversations);
 }
 
@@ -117,11 +126,20 @@ export function closesAt(conversation: Conversation): Date {
   return new Date(Date.parse(conversation.last_at) + IDLE_CLOSE_MS);
 }
 
-/** The conversation of a channel that the next message continues, or null (none, or idle too long). */
-export function openConversation(paths: StatePaths, channel: string, now: Date): Conversation | null {
-  const conversation = readConversations(paths)[channel];
-  if (!conversation?.session_id) return null;
-  return closesAt(conversation).getTime() > now.getTime() ? conversation : null;
+/** Not idle for too long at `now`. */
+export function isOpen(conversation: Conversation | undefined, now: Date): conversation is Conversation {
+  return conversation !== undefined && Boolean(conversation.session_id) && closesAt(conversation).getTime() > now.getTime();
+}
+
+/**
+ * The conversation of a channel that the next message continues, or null.
+ * One left idle too long is closed here, and returned as `expired`.
+ */
+export function resolveConversation(paths: StatePaths, channel: string, now: Date): { conversation: Conversation | null; expired: Conversation | null } {
+  const stored = readConversations(paths)[channel];
+  if (isOpen(stored, now)) return { conversation: stored, expired: null };
+  if (stored) closeConversation(paths, channel);
+  return { conversation: null, expired: stored ?? null };
 }
 
 /** Closes a channel's conversation (the next message opens a new one). Returns the one closed, if any. */
@@ -201,9 +219,8 @@ export function messagesFile(paths: StatePaths): string {
 
 /** Appends a change of a message (its first line has every field). */
 export function recordMessage(paths: StatePaths, patch: ChatMessagePatch): void {
-  const path = messagesFile(paths);
-  mkdirSync(dirname(path), { recursive: true });
-  appendFileSync(path, `${JSON.stringify(patch)}\n`);
+  ensureChatDir(paths);
+  appendFileSync(messagesFile(paths), `${JSON.stringify(patch)}\n`, { mode: 0o600 });
 }
 
 /** A fresh message record, before its first patch. */
@@ -253,4 +270,15 @@ export function readMessages(paths: StatePaths): ChatMessage[] {
 
 export function findMessage(paths: StatePaths, chatId: number, messageId: number): ChatMessage | null {
   return readMessages(paths).findLast((m) => m.chat_id === chatId && m.message_id === messageId) ?? null;
+}
+
+/**
+ * Marks as failed the messages a previous listener left queued or working
+ * (the runner was killed, or the machine went down): Telegram won't send them
+ * again, so `chat replay` is the way to answer them. Returns them.
+ */
+export function failUnfinished(paths: StatePaths, at: Date, error: string): ChatMessage[] {
+  const unfinished = readMessages(paths).filter((m) => m.status === "queued" || m.status === "working");
+  for (const m of unfinished) recordMessage(paths, { chat_id: m.chat_id, message_id: m.message_id, status: "failed", updated_at: at.toISOString(), finished_at: at.toISOString(), error });
+  return unfinished;
 }
