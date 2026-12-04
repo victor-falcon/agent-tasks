@@ -276,6 +276,13 @@ agent-tasks edit weekly-deps-report --channel important
 echo "Deploy done" | agent-tasks send --channel log
 ```
 
+And you can write back: while `agent-tasks runner` runs, every message you
+send in one of the channels is answered by Claude, as a conversation per
+channel (it closes after 45 minutes without messages). Reply to a run's
+report to ask about that run. `agent-tasks chat status` shows the
+conversations and how each message went; see
+[roadmap/chat.md](roadmap/chat.md).
+
 ## Tasks that need credentials
 
 Never put a token or password in a task's instructions, in `config.json` or

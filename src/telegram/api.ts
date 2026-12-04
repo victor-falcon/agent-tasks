@@ -10,12 +10,38 @@ export const TELEGRAM_API = "https://api.telegram.org";
 /** Telegram's limit for one message's text. */
 export const TELEGRAM_LIMIT = 4096;
 
+export interface TelegramUser {
+  id: number;
+  is_bot?: boolean;
+  username?: string;
+  first_name?: string;
+}
+
 export interface TelegramMessage {
   message_id: number;
   chat: { id: number; title?: string; username?: string; first_name?: string };
+  from?: TelegramUser;
+  /** Unix time, in seconds. */
   date?: number;
   text?: string;
+  caption?: string;
+  /** The sizes of a photo, smallest first. */
+  photo?: { file_id: string; width?: number; height?: number }[];
+  document?: { file_id: string; mime_type?: string; file_name?: string };
+  reply_to_message?: TelegramMessage;
   [key: string]: unknown;
+}
+
+export interface TelegramUpdate {
+  update_id: number;
+  message?: TelegramMessage;
+}
+
+export interface CallOptions {
+  /** Overrides the bot's per-call timeout (a long poll needs more). */
+  timeoutMs?: number;
+  /** Aborts the call (the runner stopping). */
+  signal?: AbortSignal;
 }
 
 export interface BotOptions {
@@ -50,30 +76,38 @@ export interface SendOptions {
 }
 
 export class TelegramBot {
+  private readonly root: string;
   private readonly base: string;
+  private readonly token: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
 
   constructor(token: string, opts: BotOptions = {}) {
-    this.base = `${(opts.apiBase ?? TELEGRAM_API).replace(/\/+$/, "")}/bot${token}`;
+    this.root = (opts.apiBase ?? TELEGRAM_API).replace(/\/+$/, "");
+    this.token = token;
+    this.base = `${this.root}/bot${token}`;
     this.fetchImpl = opts.fetch ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? 30_000;
   }
 
+  private signal(opts: CallOptions): AbortSignal {
+    const timeout = AbortSignal.timeout(opts.timeoutMs ?? this.timeoutMs);
+    return opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  }
+
   /** Calls a Bot API method with JSON parameters and returns its `result`. */
-  async call<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  async call<T = unknown>(method: string, params: Record<string, unknown> = {}, opts: CallOptions = {}): Promise<T> {
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.base}/${method}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(params),
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: this.signal(opts),
       });
     } catch (err) {
       // A fetch error can quote the URL, and the URL holds the token: keep only its kind.
-      const kind = err instanceof Error && err.name === "TimeoutError" ? "timed out" : "failed";
-      throw new AgentTasksError("telegram", `the Telegram API call ${method} ${kind} (network)`);
+      throw new AgentTasksError("telegram", `the Telegram API call ${method} ${fetchFailure(err)} (network)`);
     }
     let body: { ok?: boolean; result?: T; description?: string; error_code?: number };
     try {
@@ -92,6 +126,59 @@ export class TelegramBot {
     if (opts.replyTo !== undefined) params.reply_parameters = { message_id: opts.replyTo, allow_sending_without_reply: true };
     return this.call<TelegramMessage>("sendMessage", params);
   }
+
+  getMe(): Promise<TelegramUser> {
+    return this.call<TelegramUser>("getMe");
+  }
+
+  /**
+   * A long poll: waits up to `timeoutSec` for new messages. Only one client
+   * per bot may poll; another one gets a 409 Conflict.
+   */
+  getUpdates(offset: number | null, timeoutSec: number, signal?: AbortSignal): Promise<TelegramUpdate[]> {
+    const params: Record<string, unknown> = { timeout: timeoutSec, allowed_updates: ["message"] };
+    if (offset !== null) params.offset = offset;
+    return this.call<TelegramUpdate[]>("getUpdates", params, { timeoutMs: (timeoutSec + 20) * 1000, signal });
+  }
+
+  /** Sets the bot's reaction to a message (an empty emoji removes it). */
+  setReaction(chatId: number, messageId: number, emoji: string): Promise<unknown> {
+    return this.call("setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: emoji ? [{ type: "emoji", emoji }] : [] });
+  }
+
+  /** "typing…" in the chat, for about 5 seconds. */
+  sendTyping(chatId: number): Promise<unknown> {
+    return this.call("sendChatAction", { chat_id: chatId, action: "typing" });
+  }
+
+  forwardMessage(chatId: number, fromChatId: number, messageId: number): Promise<TelegramMessage> {
+    return this.call<TelegramMessage>("forwardMessage", { chat_id: chatId, from_chat_id: fromChatId, message_id: messageId, disable_notification: true });
+  }
+
+  deleteMessage(chatId: number, messageId: number): Promise<unknown> {
+    return this.call("deleteMessage", { chat_id: chatId, message_id: messageId });
+  }
+
+  /** Downloads a file the bot received: its path on Telegram's server (for the extension) and its bytes. */
+  async downloadFile(fileId: string): Promise<{ path: string; bytes: Uint8Array }> {
+    const file = await this.call<{ file_path?: string }>("getFile", { file_id: fileId });
+    if (!file.file_path) throw new AgentTasksError("telegram", "Telegram gave no path for the file (it may be too big to download)");
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.root}/file/bot${this.token}/${file.file_path}`, { signal: this.signal({ timeoutMs: 60_000 }) });
+    } catch (err) {
+      throw new AgentTasksError("telegram", `downloading a file from Telegram ${fetchFailure(err)} (network)`);
+    }
+    if (!response.ok) throw new AgentTasksError("telegram", `downloading a file from Telegram failed with HTTP ${response.status}`);
+    return { path: file.file_path, bytes: new Uint8Array(await response.arrayBuffer()) };
+  }
+}
+
+function fetchFailure(err: unknown): string {
+  if (!(err instanceof Error)) return "failed";
+  if (err.name === "TimeoutError") return "timed out";
+  if (err.name === "AbortError") return "was aborted";
+  return "failed";
 }
 
 /** Telegram HTML as plain text: tags dropped, the three escapes undone. */

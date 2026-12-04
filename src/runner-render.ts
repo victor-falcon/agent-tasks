@@ -20,7 +20,8 @@ export type RunnerLine =
   | { kind: "tick"; at: Date; due: number; running: number }
   | { kind: "event"; at: Date; event: RunnerEvent }
   | { kind: "recovered"; at: Date; last_tick: Date; gap_ms: number }
-  | { kind: "warning"; at: Date; message: string };
+  | { kind: "warning"; at: Date; message: string }
+  | { kind: "chat"; at: Date; channel: string | null; message: string; level: "info" | "error" };
 
 /** Run outcomes use the same marks as `list`, `show` and `runs`; launches and anomalies have their own. */
 const SYMBOLS: Record<ExecEvent["type"], { symbol: string; color?: Color }> = {
@@ -78,6 +79,10 @@ export function formatLine(line: RunnerLine, timezone: string, style: Style): st
       return `${time}  ${style.paint("yellow", "↻")} runner recovered after ${formatSpan(line.gap_ms)} without ticks (last tick ${clockTime(line.last_tick, timezone)})`;
     case "warning":
       return `${time}  ${style.paint("yellow", "⚠")} ${line.message}`;
+    case "chat": {
+      const mark = line.level === "error" ? style.paint("yellow", "⚠") : style.paint("cyan", "✉");
+      return `${time}  ${mark} chat${line.channel ? ` ${line.channel}` : ""} · ${line.message}`;
+    }
   }
 }
 

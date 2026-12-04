@@ -22,9 +22,11 @@ export interface TelegramConfig {
   channels: Record<string, TelegramChannel>;
   /** The channel a message goes to when nothing else picks one. */
   default_channel: string;
+  /** The runner answers the owner's messages in every channel (doc/roadmap/chat.md); true when unset. */
+  listen?: boolean;
 }
 
-const TELEGRAM_FIELDS = ["token", "owner_id", "channels", "default_channel"] as const;
+const TELEGRAM_FIELDS = ["token", "owner_id", "channels", "default_channel", "listen"] as const;
 
 function checkToken(c: Checker, value: unknown): void {
   const shape = 'must be { "pass": "<pass entry>" } or { "env": "<VARIABLE>" }';
@@ -52,6 +54,7 @@ export function telegramErrors(value: unknown): string[] {
   checkUnknownKeys(c, value, TELEGRAM_FIELDS);
   checkToken(c.at("token"), value.token);
   if (value.owner_id !== undefined && !Number.isSafeInteger(value.owner_id)) c.at("owner_id").fail("must be a Telegram user id (an integer)");
+  if (value.listen !== undefined && typeof value.listen !== "boolean") c.at("listen").fail("must be true or false");
   const channels = value.channels;
   if (!isObject(channels) || Object.keys(channels).length === 0) {
     c.at("channels").fail('must name at least one chat, e.g. { "log": { "chat_id": -1001234567890 } }');

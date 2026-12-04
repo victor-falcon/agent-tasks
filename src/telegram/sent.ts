@@ -13,8 +13,8 @@ export interface SentMessage {
   message_id: number;
   /** The run the message was sent from ($AGENT_TASKS_RUN), or null. */
   run_ref: string | null;
-  /** Who sent it: `agent-tasks send`, or a notifier. */
-  by: "send" | "notifier";
+  /** Who sent it: `agent-tasks send`, a notifier, or the chat listener (its answers). */
+  by: "send" | "notifier" | "chat";
 }
 
 export function sentMessagesFile(paths: Pick<DataPaths, "stateDir">): string {

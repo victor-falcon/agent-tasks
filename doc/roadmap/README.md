@@ -93,6 +93,7 @@ what failed and what was skipped. The interface is the CLI itself.
 
 - [Phase 1: core (data, CLI, tick, skills)](phase-1-core.md)
 - [Runner, notifications and supervisor](runner.md)
+- [Chat: talking with Claude from Telegram](chat.md)
 - [Launcher: how subagents are launched](launcher.md)
 - [User configuration (outside the repo)](user-config.md)
 - [Phase 2: the CLI as the interface](phase-2-cli-ui.md)
