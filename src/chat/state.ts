@@ -30,10 +30,6 @@ export function ensureChatDir(paths: StatePaths, sub?: string): string {
   return dir;
 }
 
-export function inboxDir(paths: StatePaths): string {
-  return join(chatDir(paths), "inbox");
-}
-
 const file = (paths: StatePaths, name: string) => join(chatDir(paths), name);
 
 function readJson<T>(path: string): T | null {
