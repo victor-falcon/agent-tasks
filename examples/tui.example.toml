@@ -21,6 +21,7 @@ tab_overview = ["1"]      # Go to the Overview tab
 tab_tasks = ["2"]         # Go to the Tasks tab
 tab_runs = ["3"]          # Go to the Runs tab
 tab_system = ["4"]        # Go to the System tab
+tab_chat = ["5"]          # Go to the Chat tab
 next_tab = ["gt"]         # Next tab
 prev_tab = ["gT"]         # Previous tab
 refresh = ["<C-l>"]       # Reload everything now
@@ -69,6 +70,11 @@ toggle_follow = ["F"]  # Follow the end of the log as lines arrive (on or off)
 tick_now = ["T"]       # Run one tick of the runner now (it may launch due runs)
 recheck = ["c"]        # Check again: machines (in Machines) or doctor (elsewhere)
 
+# Chat tab
+replay_message = ["r"]      # Answer the chat message again (agent-tasks chat replay; failed or ignored ones)
+close_conversation = ["c"]  # Close the channel's chat conversation (the next message opens a new one)
+resume_session = ["a"]      # Resume the chat's Claude session here (claude --resume; exit it to come back)
+
 # Run detail
 back = ["<Esc>", "q"]                       # Close the view (back to where you were)
 next_section = ["}"]                        # Next section of the run
@@ -85,3 +91,7 @@ search_log = ["/"]                          # Search the run's log
 next_subtab = ["]"]          # Next part of the task (Overview, Instructions, Runs, Settings)
 prev_subtab = ["["]          # Previous part of the task
 toggle_instructions = ["i"]  # Instructions as written / as the agent receives them
+
+# Chat message
+goto_run = ["o"]     # Open the run the chat message replied to
+copy_answer = ["Y"]  # Copy the chat message's answer

@@ -60,7 +60,7 @@ showing a running session's output inside the TUI (attach instead).
 
 ```
  agent-tasks · ● runner every 5m · ticked 11:07 · next 11:12      today ■3 ✕1 □0 !1   hub: wsl
- 1 Overview   2 Tasks (12)   3 Runs   4 System !                                       / filter
+ 1 Overview   2 Tasks (12)   3 Runs   4 System !   5 Chat ●1                            / filter
 ┌──────────────────────────────────────────────────────┐┌────────────────────────────────────┐
 │ body: a list                                         ││ preview of the selection           │
 └──────────────────────────────────────────────────────┘└────────────────────────────────────┘
@@ -69,8 +69,9 @@ showing a running session's output inside the TUI (attach instead).
 
 - **Header**: runner health (dot: green ticking, amber late, red down, with
   the reason), last/next tick, today's counts, which machine/hub we look at.
-- **Tab bar**: the four roots. Numbers jump (`1`–`4`), `gt`/`gT` cycle. A tab
-  shows a badge when it needs you (`!` on System when a check fails).
+- **Tab bar**: the five roots. Numbers jump (`1`–`5`), `gt`/`gT` cycle. A tab
+  shows a badge when it needs you (`!` on System when a check fails, on
+  Chat when its listener is down; `●2` on Chat while messages are answered).
 - **Body**: a list on the left and a **preview** of the selection on the
   right (≥ 120 columns). Narrower, the preview hides and `⏎` opens the full
   view; under 80 columns tables drop their low-priority columns.
@@ -160,6 +161,35 @@ The runner and the machine: what used to be the Events panel, plus health.
 - **Checks**: `doctor` results (✓ ! ✕) with the fix for each; `c` re-runs.
 - **Problems**: unreadable task/run files the data layer reported.
 
+### 7. Chat
+
+The Telegram chat the runner answers ([chat.md](chat.md)), read from the
+files its listener writes in `state/chat/` (another process: the runner).
+
+- **Listener**: listening (bot, last poll, flagged when Telegram has not
+  answered for 3 minutes, last error such as the 409 "another client is
+  polling", since when), not running, disabled
+  (`listen: false` or no `owner_id`), or not configured (no `telegram`
+  section: how to set it up).
+- **Channels**: each one (name and label) with its open conversation
+  (session, started, messages, last message, time left before the idle
+  close) or none, and its queued and working messages.
+- **Messages**: every message newest first: time, channel, status (queued,
+  working with its elapsed time, answered, failed, ignored), the text (🖼
+  an image, ↩ a reply), how long it took, the answer or the error. `f`
+  cycles the channel, `/` filters the text.
+- **Message** (`⏎`): its facts and timings, the full text, the quoted
+  message, the answer (Telegram HTML rendered as Markdown) and the error;
+  `o` opens the run that posted the quoted message, `Y` copies the answer.
+- Actions (list or message): `r` replay a failed or ignored message
+  (`chat replay`, confirm), `c` close the channel's conversation (`chat
+  close`, confirm), `a` resume its Claude session (`claude --resume` in the
+  chat's folder, with the terminal handed over as for attach: the launcher
+  presets open runs, not arbitrary commands, in a new tab; it asks first
+  while the listener answers in that channel), `y` copy the session id.
+- Badge: `!` when the listener should run and does not, or another client
+  polls the bot; else the messages queued or being answered (`●2`).
+
 ## Overlays
 
 - **Command palette** (`:` or `<C-p>`): fuzzy search over actions ("Run
@@ -191,11 +221,12 @@ The runner and the machine: what used to be the Events panel, plus health.
 
 | Where | Keys |
 |---|---|
-| Everywhere | `1`–`4` tabs · `gt`/`gT` next/prev tab · `:` / `<C-p>` palette · `?` help · `<C-l>` reload · `q` back/quit · `<C-c>` quit |
+| Everywhere | `1`–`5` tabs · `gt`/`gT` next/prev tab · `:` / `<C-p>` palette · `?` help · `<C-l>` reload · `q` back/quit · `<C-c>` quit |
 | Lists | `j`/`k` · `gg`/`G` · `<C-d>`/`<C-u>` · `<Tab>` next section · `/` filter · `f` filter cycle · `⏎`/`l` open · `y` copy |
 | Run (list or detail) | `a` attach · `r` retry · `R` run task now · `t` task · `c` close session |
 | Task (list or detail) | `R` run now · `p` pause/resume · `D` archive · `o` open folder |
 | Run detail | `j`/`k` sections · `{`/`}` · `⏎`/`za` fold · `zR`/`zM` · `/` `n` `N` search log |
+| Chat (list or message) | `f` channel · `r` replay · `c` close conversation · `a` resume session · `o` the replied run · `Y` copy answer |
 | After pause/resume | `u` undo (while the toast shows) |
 
 `tui.toml` keeps today's action names (existing files keep working) and adds
@@ -278,3 +309,5 @@ also `top --json`) in `src/dashboard.ts`. Merged in this order:
 8. #35 Swap: `top` and `runner` open the new app, `src/tui/` removed, docs
    updated. `--next` is accepted and ignored; `top` without a terminal
    prints what `status` prints.
+9. Chat tab: the Telegram chat listener, its conversations and messages,
+   replay, close and resume.

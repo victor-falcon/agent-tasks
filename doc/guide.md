@@ -186,7 +186,7 @@ Upcoming
 `agent-tasks runner` on a terminal shows a live dashboard;
 `agent-tasks top` shows the same one without running the scheduler, from
 another tab or another machine. The header has the runner's health, when it
-ticked and ticks next, and today's counts. Four tabs (`1`–`4`, or
+ticked and ticks next, and today's counts. Five tabs (`1`–`5`, or
 `gt`/`gT`):
 
 - **Overview**: **Needs attention** (blocked runs, and failures and missed
@@ -196,6 +196,13 @@ ticked and ticks next, and today's counts. Four tabs (`1`–`4`, or
 - **Runs**: the whole history, newest first.
 - **System**: the runner, its events (`state/runner.log`), machines,
   `doctor`'s checks and unreadable files.
+- **Chat**: the Telegram chat the runner answers (see
+  [chat.md](roadmap/chat.md)): whether its listener runs, each channel's
+  conversation and every message newest first (`f` cycles the channel, `/`
+  filters). `<CR>` opens a message in full (its answer, the message it
+  replied to, `o` opens the run that posted it); `r` answers a failed or
+  ignored one again (`chat replay`), `c` closes the channel's conversation,
+  `a` resumes its Claude session in the dashboard's terminal.
 
 `l`/`h` (or `<Tab>`/`<S-Tab>`) move to the next or previous section;
 `<CR>` opens a run or a task, and `<Esc>` or `q` goes back. A run

@@ -85,19 +85,61 @@ You don't need to learn any command. Ask:
 
 The runner tab is also a live dashboard (the screenshot above): what needs
 you, what's running, what's next, recent results with the agent's summary,
-and tabs for every task, the whole run history and the runner itself. Open a
-run to read its output, attach to its tab, retry it or run a task now, with
-Vim keys, the mouse or a command palette (`:`; `?` lists the keys). Open the
-same dashboard anywhere with `agent-tasks top`, or get a one-screen check
-with `agent-tasks status`.
-
-Notifications can also go to Telegram, and a task's agent can message you
-there with `agent-tasks send`. The runner answers what you write back in
-those chats with Claude, one conversation per chat (see [the guide](doc/guide.md)).
+and tabs for every task, the whole run history, the runner itself and your
+[Telegram chat](#telegram). Open a run to read its output, attach to its
+tab, retry it or run a task now, with Vim keys, the mouse or a command
+palette (`:`; `?` lists the keys). Open the same dashboard anywhere with
+`agent-tasks top`, or get a one-screen check with `agent-tasks status`.
 
 When an agent is stuck on a question, the run shows as blocked and you get
 a notification; `agent-tasks attach <run_ref>` (or `a` in the dashboard)
 takes you to its tab.
+
+## Telegram
+
+Give agent-tasks a Telegram bot and your runs talk to you in your chats,
+and you talk back:
+
+- **Channels**: name your chats, e.g. `log` for everything and `important`
+  for what you must read. A task posts to its `channel` (*"send the deps
+  report to important"*), or to `default_channel`.
+- **Runs write to you**: a task's agent sends its report with
+  `agent-tasks send`, and the `telegram` notifier tells you when a run
+  fails or gets blocked.
+- **You write back**: while `agent-tasks runner` runs, Claude answers what
+  you write in those chats, one conversation per channel. Reply to a run's
+  message and the agent knows which run it was, so *"why did this fail?
+  retry it"* is enough.
+- **The dashboard's Chat tab** (`5`) shows the listener, each channel's
+  conversation and every message; replay one that failed or pick up its
+  Claude session in your terminal.
+
+Ask your agent to set it up, or add this to `~/.config/agent-tasks/config.json`
+(the token stays in `pass`; `owner_id` is your Telegram user id, the only one
+it answers):
+
+```json
+{
+  "telegram": {
+    "token": { "pass": "telegram/agent-tasks-bot" },
+    "owner_id": 123456789,
+    "channels": {
+      "log": { "chat_id": -1001234567890, "label": "Agent log" },
+      "important": { "chat_id": -1009876543210, "label": "Important" }
+    },
+    "default_channel": "log"
+  },
+  "notifiers": [
+    { "type": "system", "events": ["failed", "timed_out", "blocked"] },
+    { "type": "telegram", "events": ["failed", "blocked"], "channel": "important" }
+  ]
+}
+```
+
+Then restart the runner. `agent-tasks doctor` checks that the token can be
+read and lists the channels, and `agent-tasks chat status` shows whether it's listening and
+how each message went. Details in [the guide](doc/guide.md) and
+[doc/roadmap/chat.md](doc/roadmap/chat.md).
 
 ## How it works
 

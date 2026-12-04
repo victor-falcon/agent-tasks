@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { render } from "@opentui/solid";
 import type { Context } from "../context.ts";
 import type { CommandRunner } from "./exec.ts";
-import { createActions } from "./actions.ts";
+import { createActions, type Spawn } from "./actions.ts";
 import { Frame } from "./app.tsx";
 import { type App, AppContext } from "./context.ts";
 import { COUNTED_ACTIONS } from "./keymap/actions.ts";
@@ -41,7 +41,7 @@ export interface AppOptions {
   /** How the terminal is handed to a command (attach) and taken back: the renderer's suspend/resume unless replaced (tests). */
   handOver?: HandOver;
   /** Runs a program with the terminal (the pager): Bun.spawn unless replaced (tests). */
-  spawn?: (argv: string[]) => Promise<number>;
+  spawn?: Spawn;
   /** Puts text on the clipboard (`y`): OSC 52 through the renderer unless replaced (tests). */
   copy?: (text: string) => boolean;
 }

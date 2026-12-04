@@ -1,6 +1,7 @@
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { commands } from "../src/commands/index.ts";
 import { createContext } from "../src/context.ts";
+import type { Spawn } from "../src/ui/actions.ts";
 import type { CommandRunner } from "../src/ui/exec.ts";
 import { buildKeymap, type TuiConfig } from "../src/ui/keymap/config.ts";
 import { type AppHandle, mountApp } from "../src/ui/main.tsx";
@@ -29,6 +30,8 @@ export interface StartOptions {
   height?: number;
   exec?: CommandRunner;
   config?: Partial<TuiConfig>;
+  /** Programs given the terminal (pager, shell, resume): recorded, never run, unless replaced. */
+  spawn?: Spawn;
 }
 
 export async function startApp(home: TempHome, now: Date, opts: StartOptions = {}): Promise<Started> {
@@ -45,6 +48,7 @@ export async function startApp(home: TempHome, now: Date, opts: StartOptions = {
       calls.push({ args, interactive: o.interactive });
       return opts.exec ? opts.exec(args, o) : { code: 0, output: `did ${args.join(" ")}\n` };
     },
+    spawn: opts.spawn ?? (async () => 0),
     watchDir: null,
     onQuit: () => {},
     waitForKey: async () => {},

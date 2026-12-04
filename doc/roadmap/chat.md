@@ -121,3 +121,8 @@ deleting the copy at once (Telegram can't re-read a consumed update; what it
 replied to is lost), then answers it in this process, as the listener would.
 Without `--channel` it uses the channel the message was seen in, else
 `telegram.default_channel`. On a client, the `chat` commands run on the hub.
+
+The dashboard's **Chat** tab (`5`) shows the same as `chat status`, live,
+with every message in full, and runs `chat replay` and `chat close` on the
+selected message; `a` resumes a conversation's Claude session in the
+dashboard's terminal (see [tui-v2.md](tui-v2.md)).
