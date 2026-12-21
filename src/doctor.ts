@@ -8,6 +8,7 @@ import type { Context } from "./context.ts";
 import { defaultMaxDelay, formatDuration, parseDuration } from "./duration.ts";
 import { CLI_BIN, type InstallDirs, installSources, linkStatus, samePath } from "./install.ts";
 import { AgentTasksError } from "./errors.ts";
+import { liveDashboardTerminal } from "./dashboard-terminals.ts";
 import { exec, herdrSpaceId, namedHerdrSpace, resolveLauncher } from "./launcher.ts";
 import { checkRegisteredMachine, hubCheck, pingMachine, sshMachines } from "./machines.ts";
 import { type Paths, REPO_ROOT, resolveConfigLocation, tildify } from "./paths.ts";
@@ -146,6 +147,8 @@ function terminalChecks(ctx: Context, loaded: LoadedConfig): Check[] {
     if (needing.length === 0) checks.push(ok("herdr.terminal", `$HC_TERMINAL_ID is ${terminal}: runs open in its space, nested under it`));
     return checks;
   }
+  const dashboard = client ? null : liveDashboardTerminal(ctx.paths);
+  if (dashboard) checks.push(ok("herdr.terminal", `agent-tasks top is open in Herdr terminal ${dashboard}: while it is, runs open in its space, nested under it`));
   const why = client ? "the hub launches this machine's runs over SSH" : "$HC_TERMINAL_ID is not set";
   const app = findExecutable("herdr-app", ctx.env);
   for (const { where, space } of spaces) {

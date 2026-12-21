@@ -257,6 +257,20 @@ describe("herdr preset without $HC_TERMINAL_ID", () => {
     expect(labelsOf(calls("run")[0]!)[0]).toBe(`herdr.space=${AGENT_TASKS}`);
   });
 
+  test("a runner outside Herdr opens runs under the terminal of an open agent-tasks top", async () => {
+    const dir = join(home.paths.stateDir, "dashboards");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(home.paths.stateDir, "runner.lock"), JSON.stringify({ pid: process.pid, terminal: null, started_at: at(0), every: "1m" }));
+    writeFileSync(join(dir, `${process.pid}.json`), JSON.stringify({ pid: process.pid, terminal: "t9", started_at: "2026-11-17T08:00:00.000Z" }));
+    const gone = 2 ** 22 + 12345;
+    writeFileSync(join(dir, `${gone}.json`), JSON.stringify({ pid: gone, terminal: "t8", started_at: "2026-11-17T09:00:00.000Z" }));
+    execTask(home, "succeed");
+    await home.tick(1);
+    expect(calls("get")[0]).toEqual(["get", "t9", "--json"]);
+    expect(labelsOf(calls("run")[0]!).slice(2)).toEqual(["herdr.parent=t9", `agent-tasks.run=${DEMO_REF}`]);
+    expect(existsSync(join(dir, `${gone}.json`))).toBe(false); // a closed dashboard's record is dropped
+  });
+
   test("status, read and close need no runner terminal", async () => {
     execTask(home, "succeed");
     await home.tick(1);

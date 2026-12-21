@@ -1,6 +1,7 @@
 import { parseCommandArgs } from "../args.ts";
 import { type Context, createContext, output } from "../context.ts";
 import { buildDashboard } from "../dashboard.ts";
+import { registerDashboardTerminal } from "../dashboard-terminals.ts";
 import { loadTuiConfig } from "../ui/keymap/config.ts";
 import { selfCommand } from "../ui/exec.ts";
 import { type AppHandle, canShowDashboard, dashboardFailed, startDashboard } from "../ui/load.ts";
@@ -22,7 +23,9 @@ runner answers: its listener, conversations and messages). Open a run to read it
 output, attempts, events and captured log; open a task for its schedule,
 instructions and runs. \`agent-tasks runner\` shows the same dashboard on a
 terminal; this command is for watching without running the scheduler
-(another tab, another machine).
+(another tab, another machine). In a Herdr terminal, while the runner runs
+outside Herdr (as a service), runs open in this terminal's space, nested
+under it.
 
 Keys (Vim style; press ? inside for the full list, or wait after g or z):
   1-5 or gt/gT  tabs             j/k  move (5j: five rows)   gg/G  first/last
@@ -80,6 +83,9 @@ async function showDashboard(ctx: Context): Promise<number> {
     resolveQuit();
   };
   for (const signal of SIGNALS) process.on(signal, done);
+  // In a Herdr terminal, a runner outside Herdr opens runs under this one.
+  const terminal = ctx.env.HC_TERMINAL_ID;
+  const unregister = terminal ? registerDashboardTerminal(ctx.paths, { pid: process.pid, terminal, started_at: new Date().toISOString() }) : () => {};
   try {
     try {
       handle = await startDashboard({
@@ -101,6 +107,7 @@ async function showDashboard(ctx: Context): Promise<number> {
     await handle.closed;
     return 0;
   } finally {
+    unregister();
     for (const signal of SIGNALS) process.off(signal, done);
   }
 }

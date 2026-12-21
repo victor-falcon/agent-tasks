@@ -72,6 +72,9 @@ while it's stopped.
 agent-tasks runner
 ```
 
+Or, on Linux, run it as a systemd user service so that it restarts by itself
+when it stops: see [Running the runner as a service](#running-the-runner-as-a-service).
+
 ## Your first task, by hand
 
 With the runner open in one tab, go to another one and create a task:
@@ -440,6 +443,34 @@ fix each problem. Then:
   instructions with `agent-tasks edit` and `agent-tasks retry <run_ref>`.
 - **The task uses the wrong agent, launcher or folder settings.**
   `agent-tasks config resolve <id>` shows where each setting comes from.
+- **The runner stops by itself, with no `● stopped` line in
+  `state/runner.log`.** Something killed it. On Linux it is usually
+  systemd-oomd: when memory and swap are nearly full, it kills a whole
+  cgroup, and a terminal multiplexer (Herdr, tmux started from a service)
+  keeps every tab in one, the runner's included. Check with
+  `journalctl | grep systemd-oomd`, and run the runner as a service (below).
+
+## Running the runner as a service
+
+On Linux, [examples/systemd/agent-tasks-runner.service](../examples/systemd/agent-tasks-runner.service)
+runs the runner as a systemd user service: `--plain`, in its own cgroup, and
+restarted 10 seconds after it stops, whatever stopped it. See the dashboard
+with `agent-tasks top` in any tab.
+
+```sh
+cp examples/systemd/agent-tasks-runner.service ~/.config/systemd/user/
+# Edit its PATH so it finds agent-tasks, bun, your agent and the launcher.
+systemctl --user daemon-reload
+systemctl --user enable --now agent-tasks-runner
+loginctl enable-linger "$USER"             # keep it running while logged out
+journalctl --user -u agent-tasks-runner -f # its events
+```
+
+Stop the runner in your tab first: only one runner runs at a time. With the
+`herdr` launcher, a runner outside Herdr has no tab of its own to open runs
+under: while `agent-tasks top` is open in a Herdr tab, runs open under that
+tab instead, in its space, as they did under the runner's; with no dashboard
+open, in the space named by the launcher's `space` (default "Agent Tasks").
 
 ## Updating and uninstalling
 

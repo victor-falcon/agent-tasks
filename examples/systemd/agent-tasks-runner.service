@@ -1,0 +1,29 @@
+# The runner as a systemd user service: it restarts by itself if it stops,
+# and it lives in its own cgroup, so systemd-oomd killing a terminal
+# multiplexer (which takes every tab with it) no longer takes the runner.
+#
+#   cp examples/systemd/agent-tasks-runner.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now agent-tasks-runner
+#   loginctl enable-linger "$USER"   # keep it running while you're logged out
+#
+# Edit PATH so it finds agent-tasks, bun, your agent and the launcher (hc for
+# Herdr). Its events: journalctl --user -u agent-tasks-runner -f, or
+# "agent-tasks top" for the dashboard.
+
+[Unit]
+Description=agent-tasks runner
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.local/bin/agent-tasks runner --plain
+Restart=always
+RestartSec=10
+# The first SIGTERM stops it after the current tick.
+TimeoutStopSec=120
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
