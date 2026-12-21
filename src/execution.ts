@@ -5,6 +5,7 @@ import type { Context } from "./context.ts";
 import { AgentTasksError, NotFoundError } from "./errors.ts";
 import { launchEnv, type LauncherSpec, resolveLauncher, sessionName, type SessionInput } from "./launcher.ts";
 import { type Env, resolvePath } from "./paths.ts";
+import { liveDashboardTerminal } from "./dashboard-terminals.ts";
 import { pidAlive, readRunnerLock } from "./runner-lock.ts";
 import { MachineUnreachableError } from "./ssh.ts";
 import type { Attempt, KeepOpen, Run, RunStatus, SessionRecord, Task, Trigger } from "./schema.ts";
@@ -225,16 +226,18 @@ export function sessionInput(ctx: Context, task: Task, resolution: Resolution, r
 
 /**
  * The environment of a launch here (see launchEnv). Outside a Herdr terminal
- * (Herdr's agent-tasks panel, a script), a run started by hand belongs with
- * the scheduled ones: when the live runner runs in a Herdr terminal, its
- * terminal stands in for $HC_TERMINAL_ID, so the run opens in its space,
- * nested under it, as it would from the TUI.
+ * (Herdr's agent-tasks panel, a script, a runner run as a service), a run
+ * belongs with the others: when the live runner runs in a Herdr terminal,
+ * its terminal stands in for $HC_TERMINAL_ID, so the run opens in its space,
+ * nested under it, as it would from the TUI; else the terminal of an open
+ * `agent-tasks top` does (see dashboard-terminals.ts).
  */
 function localLaunchEnv(ctx: Context): Env {
   const env = launchEnv(ctx.env);
   if (env.HC_TERMINAL_ID) return env;
   const lock = readRunnerLock(ctx.paths);
-  return lock?.terminal && pidAlive(lock.pid) ? { ...env, HC_TERMINAL_ID: lock.terminal } : env;
+  const terminal = lock?.terminal && pidAlive(lock.pid) ? lock.terminal : liveDashboardTerminal(ctx.paths);
+  return terminal ? { ...env, HC_TERMINAL_ID: terminal } : env;
 }
 
 /** The launcher-independent facts of an attempt of a run stored here. */
